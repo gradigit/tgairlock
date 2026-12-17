@@ -41,61 +41,27 @@ Every MCP tool is also available from the `tg` command line. History is kept loc
 - Setup is heavier than most MCP servers: a second macOS user, a launchd service and one `sudo` step.
 - One Telegram account per worker; no HTTP transport.
 
-## Build
+## Install
 
-Install Xcode Command Line Tools (`xcode-select --install`) and Homebrew, then in fish:
+The [setup guide](docs/setup.md) walks through everything with exact commands. In outline:
 
-```fish
-brew install cmake simdjson uv openssl@3 gperf
-git clone https://github.com/gradigit/tgairlock ~/Projects/tgairlock
-cd ~/Projects/tgairlock
-uv run --no-project --with ninja sh check.sh          # core build and tests
-uv run --no-project --with ninja sh native/build.sh   # TDLib worker and offline tests (long the first time)
-./script/build_and_run.sh --build-only                # control panel app
-```
-
-Try it without any Telegram account first: the [operator guide](docs/operator-guide.md) walks through a synthetic simulation.
-
-## Set up with your account
-
-The [operator guide](docs/operator-guide.md#production-account-mode) has the full procedure. In short:
-
-1. Create the worker user and its socket folder, install the worker, and create your owner key (Touch ID protected):
-
-```fish
-sudo sysadminctl -addUser tgworker -fullName "tgairlock worker" -password -
-sudo mkdir -m 0710 /Users/Shared/tgairlock
-and sudo chown tgworker:staff /Users/Shared/tgairlock
-sudo install -d -o root -g wheel -m 755 /usr/local/libexec/tgairlock
-and sudo install -o root -g wheel -m 755 build/native/td_pilot build/release/tgairlock build/release/tg /usr/local/libexec/tgairlock/
-mkdir -m 700 ~/.tgairlock-owner
-and ./build/release/tg-enroll ~/.tgairlock-owner/owner.key > ~/.tgairlock-owner/owner.pub
-```
-
-2. Start the worker once in a terminal to log in to Telegram. Have your account ID, the API ID and hash from [my.telegram.org](https://my.telegram.org) and the ID of a first chat ready; answer `yes` to saving secrets, then press Control-C once it shows `Visible test scopes: 1`:
-
-```fish
-sudo -u tgworker /usr/local/libexec/tgairlock/td_pilot --prod-send-list /Users/Shared/tgairlock/main.sock --client-uid (id -u) --owner-uid (id -u) --owner-key (cat ~/.tgairlock-owner/owner.pub)
-```
-
-3. Install the service and open the control panel, where you add chats and choose what agents may do:
-
-```fish
-./script/install_service.sh tgworker /Users/Shared/tgairlock/main.sock ~/.tgairlock-owner/owner.pub
-and ./script/deploy.sh
-```
-
-4. Connect your agent:
+1. **Build** with Homebrew's `cmake`, `simdjson`, `uv`, `openssl@3` and `gperf`, running the tests on the way (`check.sh`, `native/build.sh`, then the control panel).
+2. **Create a `tgworker` macOS user** that will own the Telegram session, and install the worker root-owned in `/usr/local/libexec/tgairlock`.
+3. **Create your owner key** in the Secure Enclave (Touch ID).
+4. **Log in once** in a terminal: your account ID, an API ID and hash from [my.telegram.org](https://my.telegram.org), a first chat, a new database key, then the Telegram login code.
+5. **Install the service** and open the control panel to add chats and choose what agents may do.
+6. **Connect your agent:**
 
 ```fish
 claude mcp add --scope user tgairlock -- /usr/local/libexec/tgairlock/tgairlock /Users/Shared/tgairlock/main.sock --service-uid (id -u tgworker)
 ```
 
-Copy `.agents/skills/tgairlock` into your agent's skills folder so it knows how to use the tools well.
+To try it first without a Telegram account, run the synthetic simulation in [development and simulation](docs/development.md).
 
 ## Documentation
 
-- [Operator guide](docs/operator-guide.md): simulation, production setup, deploys, stop and recovery
+- [Setup guide](docs/setup.md): install, control panel, connecting agents, updating, troubleshooting, uninstalling
+- [Operator guide](docs/operator-guide.md): every mode and option, separate agent user, test network
 - [Development and simulation](docs/development.md): build, test and try it without an account
 - [MCP and CLI reference](docs/mcp.md)
 - [Agent skills](docs/agent-skills.md)

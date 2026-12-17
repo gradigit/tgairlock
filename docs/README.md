@@ -1,12 +1,13 @@
 # tgairlock documentation
 
-Start with the [operator walkthrough](operator-guide.md) for a synthetic review without Telegram credentials. For an existing daemon, use [attached Settings](operator-guide.md#keep-the-simulation-running-when-settings-closes).
+To install with your account, start with the [setup guide](setup.md). To try it without Telegram credentials, use the [synthetic simulation](development.md#headless-cli-and-mcp) or the [operator walkthrough](operator-guide.md).
 
 | Task | Guide |
 |---|---|
+| Install with your Telegram account | [Setup guide](setup.md) |
 | Connect an agent or use the CLI | [Tool reference](mcp.md) |
 | Catch up, research, review follow-ups or draft a reply | [Agent skills](agent-skills.md) |
-| Assess pilot readiness | [Verification checklist](pilot-checks.md) |
+| Verification evidence (historical) | [Verification checklist](pilot-checks.md) |
 | Understand intended trust boundaries | [System design](design.md) |
 | Reproduce acceptance checks | [Plan](plan.md) |
 | Build, simulate and test without an account | [Development](development.md) |

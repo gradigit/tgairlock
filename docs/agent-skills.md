@@ -14,7 +14,7 @@ Use the alias shown by `list_chats`. The synthetic examples below use `c1`. Pref
 | [Follow-ups](../.agents/skills/telegram-follow-ups/SKILL.md) | `$telegram-follow-ups Find commitments in c1. Flag missing owners and dates.` |
 | [Draft](../.agents/skills/telegram-draft/SKILL.md) | `/telegram-draft Write a short unsent acknowledgment of c1 message 17.` |
 
-Each skill requests only discovery, history and search. Drafts stay in the host conversation. Suggestions cannot issue an owner grant. For a hard read-only boundary use the reader executable, which exposes only read tools (history, search, chat info, members, photos and media download). Skills alone cannot prevent a host from using other tools. Real messages may enter a model provider's systems if a host includes tool results in its prompts. Complete the [pilot review](pilot-checks.md) before using real content.
+Each skill requests only discovery, history and search. Drafts stay in the host conversation. Suggestions cannot issue an owner grant. For a hard read-only boundary use the reader executable, which exposes only read tools (history, search, chat info, members, photos and media download). Skills alone cannot prevent a host from using other tools. Real messages may enter a model provider's systems if a host includes tool results in its prompts. Read the [limits in the README](../README.md#limits-read-before-using) before using real content.
 
 ## Verify the integration
 
