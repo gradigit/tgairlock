@@ -1,6 +1,6 @@
 # Operator guide
 
-Use this walkthrough to evaluate permissions on a Mac with synthetic messages. It needs no Telegram account. Leave personal sessions, credentials and client data out of the demo.
+To install with your own account, follow the [setup guide](setup.md). This guide covers every mode in detail; its first part evaluates permissions on a Mac with synthetic messages and needs no Telegram account. Leave personal sessions, credentials and client data out of the demo.
 
 ## Build and verify
 
@@ -400,7 +400,7 @@ Run the worker as a separate macOS user and connect agents from your own account
 
 **Emergency stop without the window.** `./script/stop.sh` unloads the worker service (needs your admin password, which agents do not have); `./script/stop.sh start` loads it again.
 
-**Change the chat list.** The production pilot saves its chat list in the state folder. A restart asks only for `LIVE SEND`, the API hash and the database key. In the review window, open **Chats agents can read** to add a chat, change its history window or remove it. Each change needs Touch ID, is validated as a whole list and restarts the account worker automatically; reconnect the window afterwards. New chats start read-only. The first entry cannot be removed. With **Let agents change this chat list** on, agents can list your chats with titles and add, remove or re-window entries through the MCP `admin_*` tools or `tg admin …`. New chats stay read-only; only you can allow sending. Leave it off on work accounts. A folder created before this change upgrades once when you re-enter its original answers.
+**Change chats and permissions.** The production worker saves its chat list in its state folder; with saved secrets a restart asks nothing. Use the control panel: **Add chat** (choose history and what agents can do there), each chat's page, **Change several chats**, and Settings > **What agents can change** for what agents may change themselves (Off, Ask me or Allowed; everything starts Off). Chat list changes need Touch ID, are validated as a whole and restart the worker for a few seconds; the panel reconnects by itself. The first chat cannot be removed. Agents never change the permissions, the owner key, stop or revoke. See the [setup guide](setup.md#6-choose-chats-and-permissions).
 
 On a real main-network account the author has run reads, search, approved sends, autonomous sends, the control panel and saved history (2026-12). Agents on a separate macOS user and several newer actions (edit, delete, forward, stickers, schedules) are only covered by offline tests so far.
 

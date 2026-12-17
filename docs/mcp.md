@@ -1,22 +1,23 @@
 # MCP and CLI reference
 
-The host launches `build/release/tgairlock` over stdio. Pass the absolute Unix socket path as the first argument. For a separate service user, append `--service-uid` and its numeric UID. The CLI accepts the same options after `tg --socket PATH`. See [separate-user setup](development.md#separate-user-ipc-simulation) for the current isolation limits.
+The host launches the MCP adapter `tgairlock` over stdio: `/usr/local/libexec/tgairlock/tgairlock` once [installed](setup.md), or `build/release/tgairlock` from a build. Pass the absolute Unix socket path as the first argument and, when the worker runs as its own user, `--service-uid` with that user's numeric UID. The `tg` command line client takes the same options after `tg --socket PATH` and offers every tool. The [synthetic simulation](development.md#headless-cli-and-mcp) needs no Telegram account.
 
-The adapter connects to an existing daemon. Use the socket from the [operator guide](operator-guide.md) to see the same review queue as the owner. Discover tools with `tools/list`. The native reader exposes only the first three rows. The separate [test-network pilot](operator-guide.md#test-network-pilot) also accepts `propose_action` for text with `operation` set to `send` or `reply`, plus `get_action` and `cancel_action`. The pilot also accepts `react` with exactly 👍 as text and no formatting. A pilot reply or reaction needs a positive decimal `target` from visible history in the selected topic. New messages and replies support the [format syntax](development.md#formatting-text-and-captions). The single-chat pilot uses alias `approved`. The [multi-chat pilot](operator-guide.md#multi-chat-pilot) uses the aliases returned by `list_chats`. Keep the same alias across staging, proposal, status and cancellation. The worker enforces the [owner’s sending permissions](operator-guide.md#choose-who-can-submit). Read-only rejects staging and proposals even when the tools are discoverable. The [temporary automatic mode](operator-guide.md#enable-a-temporary-automatic-response) rejects manual proposals and staging. Only a worker-observed incoming event can trigger its fixed response. Agents cannot configure rules or supply events. Manual sends require a signed instruction and, by default, a separate confirmation. A result with `simulated` set to false identifies the test-network mode. Only a final receipt indicates successful submission. Verify delivery independently.
+The adapter connects to a running worker. Discover tools with `tools/list`; what is listed depends on the worker. The account worker (`td_pilot`) offers all tools below. The read-only reader (`td_reader`) offers only reading and search. The synthetic daemon offers a smaller simulated set.
 
-## Check pilot permissions
+## Check sending permissions
 
 Call `list_chats` or run the CLI `chats` command before staging bytes or proposing a send. The pilot returns one row per visible alias, for example `{"chat":"approved","manual":"directed"}`.
 
-| Pilot `manual` value | What the agent can do |
+| `manual` value | What the agent can do |
 |---|---|
 | `disabled` | Read only. Skip staging and proposals. This includes stopped and automatic-only destinations. |
 | `directed` | Propose a draft. One signed owner instruction can start submission. |
 | `confirmed` | Propose a draft. The owner must instruct and separately confirm the exact draft. |
+| `autonomous` | Propose a draft. The worker sends it without waiting, within the owner's hourly limit; beyond it the proposal waits for the owner. Actions the owner set to "Ask me" (edit, delete, forward, schedule) always wait. |
 
 Hidden destinations are omitted. A missing field gives no evidence of pilot write access. The standalone reader and simulator retain their existing response shapes. These values describe the current policy. The worker rechecks requests and can still reject an operation after discovery. Never substitute another alias after a denial.
 
-## Stage a pilot attachment
+## Stage an attachment
 
 For a pilot upload, call `stage_file` on the chosen alias. Supply the same basename in `name`, total byte `size` (up to 10 MiB), lowercase `sha256`, byte `offset` starting at zero and lowercase `hex` for up to 256 KiB per call. Continue on the same connection with the returned `file` token and next offset. Once `complete` is true, pass that token to `propose_action` with a nonempty caption in `text` and `media` set to `document` (default) or `photo`. Only sends and replies accept attachments. A token grants no authority to send. Changes to bytes or media type require a new action ID and fresh owner authorization.
 
@@ -50,20 +51,32 @@ Queued and checking proposals share 128 MiB of attachment data. Each proposal co
 
 | MCP tool | CLI command | Purpose |
 |---|---|---|
-| `list_chats` | `chats` | Return allowed aliases. Never resolve a destination from title alone. |
-| `get_messages` | `history CHAT` | Read newest messages first. |
-| `search_messages` | `search-in CHAT` | Search within one chat. CLI reads the literal query from stdin. |
+| `list_chats` | `chats` | Return allowed aliases with titles and each chat's sending mode (`manual`). Never resolve a destination from title alone. |
+| `get_messages` | `history CHAT` | Read newest messages first, with sender, date, replies, media, reactions and more. |
+| `search_messages` | `search-in CHAT` | Literal search within one chat. CLI reads the query from stdin. |
+| `search` | `search [QUERY] [--chat A]... [--media M] [--sender S] [--since D] [--until D] [--any] [--recent] [--deep]` | Ranked search across allowed chats: text, captions, file names and senders, with filters. `deep` also asks Telegram's server for older history. |
+| `get_chat_info` | `info CHAT` | Title, type, description, member count, pinned message, topic. |
+| `list_members` | `members CHAT` | Members with names, usernames and roles. |
+| `get_photo` | `photo CHAT [USER_ID]` | Chat photo or a member's profile photo. |
+| `download_media` | `download CHAT MESSAGE_ID` | A message's photo, file, PDF, voice, video or sticker: small images inline, other files as a local path kept for an hour. |
+| `list_sent` | `sent [CHAT]` | What agents sent through this account, with who approved it. |
 | `wait_for_messages` | `watch` | Wait for new messages instead of polling (see below). |
 | `stage_file` | Part of `propose --file PATH` (also `--photo`, `--video`, `--voice`, `--audio`, `--animation`) | Send bytes in chunks on one connection. |
 | `propose_action` | `propose CHAT ID` | Submit message text or a caption from stdin. Use `--reply-to ID` for replies and `--schedule WHEN` to send later. |
 | `propose_action` | `react CHAT ID TARGET_ID [EMOJI]` | Propose a reaction (default 👍) to a visible message. The pilot accepts any emoji the chat offers for free. |
-| `propose_action` | `edit CHAT ID MESSAGE_ID`, `delete CHAT ID MESSAGE_ID` | Pilot only: edit (new text on stdin) or delete one of this account's own messages. Needs the owner's edit or delete permission. |
-| `propose_action` | `forward CHAT ID FROM_CHAT MESSAGE_ID` | Pilot only: forward a visible message from another allowed chat. Needs the owner's forward permission. |
-| `propose_action` | `sticker CHAT ID STICKER` | Pilot only: send a sticker found with `stickers`. |
-| `list_sticker_sets`, `get_stickers`, `search_stickers`, `view_sticker` | `stickers sets\|recent\|SET_ID\|search X` | Pilot only: find stickers; only these tokens can be proposed. |
-| `admin_join_chat`, `admin_create_group` | `admin join`, `admin create-group` | Pilot only: join a channel or group, or create one, under the owner's join and groups permissions. |
+| `propose_action` | `edit CHAT ID MESSAGE_ID`, `delete CHAT ID MESSAGE_ID` | Account worker only: edit (new text on stdin) or delete one of this account's own messages. Needs the owner's edit or delete permission. |
+| `propose_action` | `forward CHAT ID FROM_CHAT MESSAGE_ID` | Account worker only: forward a visible message from another allowed chat. Needs the owner's forward permission. |
+| `propose_action` | `sticker CHAT ID STICKER` | Account worker only: send a sticker found with `stickers`. |
+| `list_sticker_sets`, `get_stickers`, `search_stickers`, `view_sticker` | `stickers sets\|recent\|SET_ID\|search X` | Account worker only: find stickers; only these tokens can be proposed. |
+| `admin_join_chat`, `admin_create_group` | `admin join`, `admin create-group` | Account worker only: join a channel or group, or create one, under the owner's join and groups permissions. |
 | `get_action` | `status CHAT ID` | Retrieve the state of a known action. |
 | `cancel_action` | `cancel CHAT ID` | Cancel an outstanding proposal before dispatch. |
+| `admin_status` | `admin status` | What the owner lets agents change or do: each setting off, ask or allowed. |
+| `admin_list_telegram_chats` | `admin chats` | The account's chats with titles and IDs (chats permission). |
+| `admin_add_chat`, `admin_remove_chat`, `admin_set_days` | `admin add`, `admin remove`, `admin days` | Change which chats are readable and their history window (chats and history permissions). |
+| `admin_set_sending` | `admin sending ALIAS off\|approval\|autonomous [PER_HOUR]` | Ask to change a chat's sending mode; read only and approval always wait for the owner. |
+| `admin_get_request` | `admin request ID` | Outcome of a request waiting for the owner. |
+| any | `tools`, `call TOOL JSON` | List tools, or call any tool with JSON arguments. |
 
 ## Read and paginate
 

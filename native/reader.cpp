@@ -42,6 +42,15 @@ string stateDir;
 atomic<bool> restartRequested{false};
 // Started without a terminal from saved list and secrets (launchd service).
 bool unattendedStart = false;
+// Saved secrets skip the setup questions, but a login (phone, code,
+// password) still needs a person: prompt when a terminal is attached
+// (the owner re-running the worker by hand), exit when started by launchd.
+bool foregroundTerminal() {
+  for (int fd = 0; fd < 3; ++fd)
+    if (!isatty(fd) || tcgetpgrp(fd) != getpgrp())
+      return false;
+  return true;
+}
 unique_ptr<Directory> chatDirectory;
 unique_ptr<Ledger> ledger;
 // Agent requests for setting changes the owner set to "Ask me". Kept in
@@ -2525,7 +2534,7 @@ void accountLoop(const string &directory, bool check, bool list, uid_t allowed,
       break;
     case api::authorizationStateWaitPhoneNumber::ID:
 #ifdef TG_TEST_WRITER
-      if (unattendedStart) {
+      if (unattendedStart && !foregroundTerminal()) {
         cerr << "Telegram needs an interactive login. Stop the service and "
                 "run the worker once in a terminal."
              << endl;
@@ -2547,7 +2556,7 @@ void accountLoop(const string &directory, bool check, bool list, uid_t allowed,
       break;
     case api::authorizationStateWaitCode::ID:
 #ifdef TG_TEST_WRITER
-      if (unattendedStart) {
+      if (unattendedStart && !foregroundTerminal()) {
         cerr << "Telegram needs an interactive login. Stop the service and "
                 "run the worker once in a terminal."
              << endl;
@@ -2566,7 +2575,7 @@ void accountLoop(const string &directory, bool check, bool list, uid_t allowed,
       break;
     case api::authorizationStateWaitPassword::ID:
 #ifdef TG_TEST_WRITER
-      if (unattendedStart) {
+      if (unattendedStart && !foregroundTerminal()) {
         cerr << "Telegram needs an interactive login. Stop the service and "
                 "run the worker once in a terminal."
              << endl;
