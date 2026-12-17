@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- tgairlock Control Panel: a chat bubble holding three control sliders.
+       Drawn on the macOS icon grid (824 pt body inside a 1024 canvas). -->
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3B6CFF"/>
+      <stop offset="0.55" stop-color="#2440C9"/>
+      <stop offset="1" stop-color="#141C5C"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.3" cy="0.2" r="0.8">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bubble" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E4EAFF"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#060B2E" flood-opacity="0.45"/>
+    </filter>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#0B1450" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <!-- Body -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#body)"/>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#glow)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="184.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="3"/>
+
+  <!-- Chat bubble with a tail at the lower left -->
+  <path filter="url(#shadow)" fill="url(#bubble)"
+        d="M300 262 H724 A96 96 0 0 1 820 358 V626 A96 96 0 0 1 724 722
+           H430 L318 800 Q300 812 304 790 L318 722 H300
+           A96 96 0 0 1 204 626 V358 A96 96 0 0 1 300 262 Z"/>
+
+  <!-- Three slider tracks -->
+  <g stroke-linecap="round" stroke-width="30">
+    <line x1="290" y1="380" x2="734" y2="380" stroke="#C9D3F5"/>
+    <line x1="290" y1="492" x2="734" y2="492" stroke="#C9D3F5"/>
+    <line x1="290" y1="604" x2="734" y2="604" stroke="#C9D3F5"/>
+    <!-- filled portions -->
+    <line x1="290" y1="380" x2="604" y2="380" stroke="#2E5BFF"/>
+    <line x1="290" y1="492" x2="400" y2="492" stroke="#16B8A6"/>
+    <line x1="290" y1="604" x2="660" y2="604" stroke="#FF9F1C"/>
+  </g>
+
+  <!-- Knobs -->
+  <g filter="url(#soft)" stroke-width="12">
+    <circle cx="604" cy="380" r="44" fill="#FFFFFF" stroke="#2E5BFF"/>
+    <circle cx="400" cy="492" r="44" fill="#FFFFFF" stroke="#16B8A6"/>
+    <circle cx="660" cy="604" r="44" fill="#FFFFFF" stroke="#FF9F1C"/>
+  </g>
+</svg>

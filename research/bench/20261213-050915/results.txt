@@ -1,0 +1,45 @@
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+Mac16,12
+Apple M4
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+case n p50_us p95_us p99_us
+bytes 2928
+history 1000 3.083 3.208 3.25
+case n p50_us p95_us p99_us
+socket 10000 7.833 24.958 49.167
+after10ms 100 76.542 197.625 490
+pipe+socket 10000 11.5 20.208 38.792
+spawn+socket 300 4225.42 6815.46 32433
+bytes 1361
+fts 1000 140.583 228.916 421.5
+bytes 1361
+fts 1000 41 71.875 130.209
+case n p50_us p95_us p99_us
+bytes 2928
+history 1000 3.041 3.125 4.208
+case n p50_us p95_us p99_us
+socket 10000 7.292 18.583 29.042
+after10ms 100 48.417 99.292 140.292
+pipe+socket 10000 12.042 18.709 24.209
+spawn+socket 300 3547.04 4582.71 5229.5
+bytes 1361
+fts 1000 126.709 145.833 172.084
+bytes 1361
+fts 1000 37.834 59.042 63.459
+case n p50_us p95_us p99_us
+bytes 2928
+history 1000 2.75 2.792 2.875
+case n p50_us p95_us p99_us
+socket 10000 7.583 11.875 17.084
+after10ms 100 45.333 86.458 121.083
+pipe+socket 10000 11.542 18.917 35.625
+spawn+socket 300 3994.96 6329.75 6898.38
+bytes 1361
+fts 1000 125.75 135.666 161.042
+bytes 1361
+fts 1000 37.917 41.541 45.542
