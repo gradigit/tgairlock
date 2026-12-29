@@ -23,8 +23,8 @@ def exercise(root, log):
         ["sh", "script/stage.sh", release], check=True, stdout=log, timeout=60
     )
     binary = release / "bin"
-    pin = worker_pin(binary / "tgairlockd")
-    label = "local.tgairlock.qa." + uuid.uuid4().hex
+    pin = worker_pin(binary / "tgkd")
+    label = "local.tgk.qa." + uuid.uuid4().hex
     domain = "gui/" + str(os.getuid())
     job = domain + "/" + label
     path = str(root / "qa.sock")
@@ -50,7 +50,7 @@ def exercise(root, log):
                 KeepAlive=True,
                 ThrottleInterval=1,
                 ProgramArguments=[
-                    str(binary / "tgairlockd"),
+                    str(binary / "tgkd"),
                     "--persistent-simulation",
                     path,
                     public,
@@ -65,7 +65,7 @@ def exercise(root, log):
             match = re.search(r"(?m)^\s*pid = (\d+)", ctl("print", job).stdout)
             if match and match[1] != old and Path(path).is_socket():
                 result = subprocess.run(
-                    [binary / "tg", "--socket", path, *pin, "chats"],
+                    [binary / "tgk", "--socket", path, *pin, "chats"],
                     capture_output=True,
                     timeout=5,
                 )
@@ -79,7 +79,7 @@ def exercise(root, log):
     assert ctl("bootstrap", domain, str(jobfile)).returncode == 0
     try:
         pid = ready()
-        with child(binary / "tgairlock", path, *pin) as client:
+        with child(binary / "tgk-mcp", path, *pin) as client:
             params = {
                 "protocolVersion": "2025-11-25",
                 "clientInfo": {"name": "supervision", "version": "1"},
@@ -140,7 +140,7 @@ def exercise(root, log):
                 config = root / "hosts"
                 config.mkdir(mode=0o700)
                 with redirect_stdout(log):
-                    check(config, str(binary / "tgairlock"), path, transitions)
+                    check(config, str(binary / "tgk-mcp"), path, transitions)
             else:
                 for transition, _ in transitions:
                     transition()

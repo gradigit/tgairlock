@@ -1,0 +1,866 @@
+// tgk-owner: the owner's terminal tool on Linux (the macOS Control Panel
+// equivalent). It talks to the worker's owner socket (SOCKET.owner) with the
+// same protocol as admin/Services/PersistentOwner.swift and signs every change
+// with `ssh-keygen -Y sign`, normally using a FIDO2 security key, so each
+// change needs a physical touch.
+//
+// Usage:
+//   tgk-owner [--socket S] [--key K] [--service-uid U] COMMAND
+//     status                 chats, pending actions and agent requests
+//     review                 go through pending actions and requests
+//     approve ID | reject ID pending action in the selected chat
+//     request approve|reject REQUEST_ID
+//     do WORDS...            any owner command, e.g. do roster perm chats 1
+//     json WORDS...          same, printing the worker's JSON reply
+//     mode ALIAS readonly|approval|autonomous [PER_HOUR]
+//                            what agents can do in a chat (as the app does)
+//     telegram-chats         your Telegram chats, to add with
+//                            do roster addas MODE ALIAS CHAT_ID TOPIC DAYS
+//     rotate NEW_KEY [--uv]  replace the owner key (proof by the new key);
+//                            --uv if it was enrolled with --uv
+//   tgk-owner enroll KEY [--uv | --software]   create a key, print pin
+//   tgk-owner pin KEY.pub [--uv]               print the pin of a key
+// Defaults: --socket and --key from TGK_SOCKET and TGK_OWNER_KEY,
+// --service-uid from TGK_WORKER_UID or the tgk user.
+//
+// Test fixture interface (same as tests/persistent.swift):
+//   tgk-owner COMMAND [--then COMMAND] --attach-pilot SOCKET KEY [UID]
+//   tgk-owner enroll KEY        (software key in fixture builds)
+//   tgk-owner rotate-proof KEY
+#include "digest.hpp"
+#include "worker_peer.hpp"
+#include "owner_key.hpp"
+#include "review_text.hpp"
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <optional>
+#include <pwd.h>
+#include <simdjson.h>
+#include <spawn.h>
+#include <sstream>
+#include <string>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#ifndef __APPLE__
+#include <sys/xattr.h>
+#endif
+#include <unistd.h>
+#include <vector>
+extern char **environ;
+using namespace std;
+namespace {
+struct Failure : runtime_error {
+  using runtime_error::runtime_error;
+};
+void need(bool ok, const char *why) {
+  if (!ok)
+    throw Failure(why);
+}
+
+// --- keys and signing through ssh-keygen ------------------------------------
+const char *sshKeygen() {
+  for (auto p : {"/usr/bin/ssh-keygen", "/usr/local/bin/ssh-keygen"})
+    if (!access(p, X_OK))
+      return p;
+  throw Failure("ssh-keygen not found (install openssh-client)");
+}
+int runProgram(vector<string> args, bool quiet = false) {
+  vector<char *> argv;
+  for (auto &a : args)
+    argv.push_back(a.data());
+  argv.push_back(nullptr);
+  // A minimal environment: security-key middleware, agent and prompts only.
+  vector<string> keep;
+  for (auto name : {"HOME", "TERM", "SSH_AUTH_SOCK", "SSH_SK_PROVIDER",
+                    "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "DISPLAY",
+                    "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"})
+    if (auto v = getenv(name))
+      keep.push_back(string(name) + "=" + v);
+  keep.push_back("PATH=/usr/bin:/bin");
+  vector<char *> env;
+  for (auto &e : keep)
+    env.push_back(e.data());
+  env.push_back(nullptr);
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  if (quiet)
+    posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+  pid_t pid;
+  int rc = posix_spawn(&pid, argv[0], &actions, nullptr, argv.data(),
+                       env.data());
+  posix_spawn_file_actions_destroy(&actions);
+  need(rc == 0, "cannot start ssh-keygen");
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  }
+  return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+string readFile(const string &path, size_t limit = 1 << 20) {
+  ifstream in(path, ios::binary);
+  need(bool(in), "cannot read file");
+  stringstream s;
+  s << in.rdbuf();
+  auto v = s.str();
+  need(v.size() <= limit, "file too large");
+  return v;
+}
+string base64Decode(string_view in) {
+  auto value = [](char c) -> int {
+    if (c >= 'A' && c <= 'Z')
+      return c - 'A';
+    if (c >= 'a' && c <= 'z')
+      return c - 'a' + 26;
+    if (c >= '0' && c <= '9')
+      return c - '0' + 52;
+    return c == '+' ? 62 : c == '/' ? 63 : -1;
+  };
+  string out;
+  int bits = 0, buffer = 0;
+  for (char c : in) {
+    if (c == '=' || c == '\n' || c == '\r' || c == ' ')
+      continue;
+    int v = value(c);
+    need(v >= 0, "invalid base64");
+    buffer = buffer << 6 | v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push_back(char((buffer >> bits) & 0xff));
+    }
+  }
+  return out;
+}
+// The same checks as PersistentOwner.keyFile in the macOS app: an absolute
+// path whose parent is a real folder owned by us with mode 0700 and no extra
+// ACL, and a regular file owned by us, mode 0600, one link, no extra ACL,
+// 1 to 4096 bytes. A public key file (for signing through ssh-agent) may be
+// 0644. With `creating`, the file must not exist yet.
+bool noAcl(const string &path) {
+#ifdef __APPLE__
+  return true;
+#else
+  for (auto name : {"system.posix_acl_access", "system.posix_acl_default"})
+    if (lgetxattr(path.c_str(), name, nullptr, 0) >= 0 ||
+        (errno != ENODATA && errno != ENOTSUP))
+      return false;
+  return true;
+#endif
+}
+void checkKeyFile(const string &path, bool creating = false) {
+  auto slash = path.rfind('/');
+  need(path.starts_with("/") && path.find('\0') == path.npos &&
+           slash != path.npos,
+       "owner key path must be absolute");
+  auto name = path.substr(slash + 1), parent = path.substr(0, slash);
+  need(!name.empty() && name != "." && name != ".." && !parent.empty() &&
+           !parent.ends_with("/"),
+       "invalid owner key path");
+  int dir = open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  need(dir >= 0, "owner key folder must be a real folder, not a link");
+  struct stat st{};
+  bool ok = !fstat(dir, &st) && st.st_uid == geteuid() &&
+            (st.st_mode & 07777) == 0700 && noAcl(parent);
+  if (ok && creating) {
+    ok = fstatat(dir, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0 &&
+         errno == ENOENT;
+    close(dir);
+    need(ok, "owner key folder must be yours with mode 0700, and the key "
+             "file must not exist yet");
+    return;
+  }
+  int fd = ok ? openat(dir, name.c_str(),
+                       O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+              : -1;
+  close(dir);
+  bool pub = name.ends_with(".pub");
+  ok = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) &&
+       st.st_uid == geteuid() && st.st_nlink == 1 &&
+       ((st.st_mode & 07777) == 0600 ||
+        (pub && (st.st_mode & 07777) == 0644)) &&
+       noAcl(path) && st.st_size >= 1 && st.st_size <= 4096;
+  if (fd >= 0)
+    close(fd);
+  need(ok, "owner key must be yours, mode 0600, in a folder with mode 0700, "
+           "with no links or extra ACLs");
+}
+// The pin the worker is installed with, from an OpenSSH public key file.
+string pinOf(const string &pubPath, bool userVerified) {
+  istringstream in(readFile(pubPath, 16384));
+  string type, b64;
+  in >> type >> b64;
+  auto blob = base64Decode(b64);
+  bool security = type.starts_with("sk-");
+  need(security || !userVerified, "--uv needs a security key");
+  string pin = (security ? (userVerified ? "uv-" : "") : "weak-") +
+               owner::ssh::hex(blob);
+  // Parse it the way the worker will.
+  owner::ssh::Key check(pin);
+  return pin;
+}
+class TempDir {
+public:
+  string path;
+  TempDir() {
+    // The per-user runtime folder if it really is ours, else /tmp
+    // (mkdtemp makes the folder 0700 either way).
+    auto base = getenv("XDG_RUNTIME_DIR");
+    struct stat st{};
+    bool own = base && *base == '/' && !lstat(base, &st) && S_ISDIR(st.st_mode) &&
+               st.st_uid == geteuid() && (st.st_mode & 077) == 0;
+    string t = string(own ? base : "/tmp") + "/tgk-owner-XXXXXX";
+    need(mkdtemp(t.data()) != nullptr, "cannot create a private folder");
+    path = t;
+  }
+  ~TempDir() {
+    error_code ignored;
+    filesystem::remove_all(path, ignored);
+  }
+};
+// Sign with ssh-keygen; returns the hex of the binary sshsig blob.
+string signMessage(const string &key, const string &message) {
+  checkKeyFile(key);
+  TempDir dir;
+  auto file = dir.path + "/message";
+  {
+    ofstream out(file, ios::binary);
+    out << message;
+    need(bool(out), "cannot write message");
+  }
+  // Signing a file keeps stdin for a PIN prompt when there is no terminal.
+  int rc = runProgram({sshKeygen(), "-Y", "sign", "-q", "-f", key, "-n",
+                       string(owner::sshNamespace), file});
+  need(rc == 0, "signing failed (was the security key touched?)");
+  string armored = readFile(file + ".sig", 65536), body;
+  istringstream lines(armored);
+  for (string l; getline(lines, l);)
+    if (!l.starts_with("-----"))
+      body += l;
+  return owner::ssh::hex(base64Decode(body));
+}
+
+// --- owner socket ------------------------------------------------------------
+class Channel {
+  int fd = -1;
+  string key, nonce;
+  void sendFrame(string v) {
+    need(!v.empty() && v.size() <= 65536, "request too large");
+    need(ipc::sendFrame(fd, v, 65536), "worker disconnected");
+  }
+  string receive() {
+    auto f = ipc::frame(fd, 2097152);
+    need(bool(f), "worker disconnected");
+    return *f;
+  }
+  string signature(const string &command) {
+    need(nonce.size() == 64 &&
+             nonce.find_first_not_of("0123456789abcdef") == nonce.npos,
+         "invalid nonce");
+    return signMessage(key, owner::payload(nonce, command));
+  }
+
+public:
+  Channel(const string &socketPath, string keyPath, uid_t service)
+      : key(std::move(keyPath)) {
+    auto endpoint = socketPath + ".owner";
+    auto addr = ipc::address(endpoint);
+    need(socketPath.starts_with("/") && addr.has_value(), "invalid socket path");
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    timeval timeout{65, 0};
+    need(fd >= 0 &&
+             !setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) &&
+             !setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout),
+         "socket unavailable");
+    // The worker is identified by its UID: only it can create this socket.
+    need(ipc::connectWorker(fd, *addr, service, {}) == ipc::Connection::ready,
+         "cannot reach the worker (check the socket and --service-uid)");
+    nonce = receive();
+    sendFrame(signature("open"));
+  }
+  ~Channel() {
+    if (fd >= 0)
+      close(fd);
+  }
+  string request(const string &command) {
+    // Read-only queries inside the signed session; changes are signed.
+    if (command == "list" || command == "directory" ||
+        command.starts_with("select ") || command.starts_with("preview ") ||
+        command.starts_with("details "))
+      sendFrame(command);
+    else
+      sendFrame(signature(command) + ":" + command);
+    auto reply = receive();
+    simdjson::dom::parser parser;
+    auto doc = parser.parse(reply);
+    string_view next;
+    need(!doc["nonce"].get(next), "invalid reply");
+    nonce = string(next);
+    return reply;
+  }
+};
+
+// --- display -----------------------------------------------------------------
+using simdjson::dom::element;
+// Every string from the worker passes through reviewText before printing.
+string text(element e, string_view field) {
+  string_view v;
+  if (e[field].get(v))
+    return "";
+  return tg::reviewText(v);
+}
+bool has(element e, string_view field) {
+  string_view v;
+  return !e[field].get(v);
+}
+int64_t number(element e, string_view field, int64_t fallback = 0) {
+  int64_t v;
+  if (!e[field].get(v))
+    return v;
+  uint64_t u;
+  if (!e[field].get(u))
+    return int64_t(u);
+  return fallback;
+}
+bool flag(element e, string_view field) {
+  bool v = false;
+  return !e[field].get(v) && v;
+}
+void printChats(element snap) {
+  simdjson::dom::array chats;
+  if (snap["reader"].get(chats))
+    return;
+  cout << "Chats:\n";
+  for (auto c : chats) {
+    cout << "  " << text(c, "alias") << "  " << text(c, "title") << "  mode "
+         << text(c, "mode");
+    if (auto n = number(c, "auto"))
+      cout << " (autonomous " << n << "/h)";
+    if (auto n = number(c, "pending"))
+      cout << "  pending " << n;
+    cout << "  [id " << text(c, "id") << "]\n";
+  }
+}
+// What the operation does to an existing message, as the app labels it.
+string contextLabel(element i) {
+  auto op = text(i, "operation");
+  if (op == "react")
+    return "Reacting to";
+  if (op == "edit")
+    return "Current text";
+  if (op == "delete")
+    return "Message to delete";
+  if (op == "forward")
+    return "Forwarding from " +
+           (has(i, "sourceChat") ? text(i, "sourceChat") : "another chat");
+  return "Replying to";
+}
+bool hasTarget(element i) {
+  auto op = text(i, "operation");
+  return op == "reply" || op == "react" || op == "edit" || op == "delete" ||
+         op == "forward";
+}
+void printItem(element i) {
+  cout << "  #" << text(i, "id") << "  " << text(i, "operation") << " in "
+       << text(i, "peer") << "  stage " << text(i, "stage") << "  expires in "
+       << number(i, "remaining") << "s\n";
+  if (hasTarget(i))
+    cout << "    " << contextLabel(i) << ": "
+         << (has(i, "replyContext")
+                 ? (text(i, "replyContext").empty() ? "(media without text)"
+                                                    : text(i, "replyContext"))
+                 : "ORIGINAL UNAVAILABLE")
+         << "\n";
+  if (auto when = number(i, "scheduleAt"))
+    cout << "    scheduled: unix time " << when << "\n";
+  if (has(i, "sticker"))
+    cout << "    sticker: " << text(i, "sticker") << "\n";
+  if (has(i, "fileName"))
+    cout << "    file: " << text(i, "fileName") << ", " << number(i, "byteCount")
+         << " bytes, " << text(i, "media") << ", sha256 " << text(i, "digest")
+         << "\n    first bytes: " << text(i, "prefixHex") << "\n";
+  if (auto f = text(i, "format"); !f.empty())
+    cout << "    format: " << f << "\n";
+  if (auto t = text(i, "target"); !t.empty() && t != "0")
+    cout << "    target message: " << t << "\n";
+  cout << "    " << (text(i, "operation") == "edit" ? "new text" : "text")
+       << ": " << text(i, "text") << "\n";
+}
+void printItems(element snap) {
+  simdjson::dom::array items;
+  if (snap["items"].get(items) || items.size() == 0)
+    return;
+  cout << "Pending actions in the selected chat:\n";
+  for (auto i : items)
+    printItem(i);
+}
+// The worker lists only requests waiting for the owner.
+bool waiting(element r) { return text(r, "state") == "waiting_for_owner"; }
+void printRequests(element snap) {
+  simdjson::dom::array requests;
+  if (snap["requests"].get(requests))
+    return;
+  bool any = false;
+  for (auto r : requests) {
+    if (!waiting(r))
+      continue;
+    if (!any)
+      cout << "Agent requests:\n";
+    any = true;
+    cout << "  " << text(r, "request_id") << "  " << text(r, "setting") << " "
+         << text(r, "chat") << " = " << text(r, "value");
+    if (auto m = text(r, "mode"); !m.empty())
+      cout << " (" << m
+           << (number(r, "per_hour") ? ", " + to_string(number(r, "per_hour")) + "/h" : "")
+           << ")";
+    if (auto t = text(r, "title"); !t.empty())
+      cout << " [" << t << "]";
+    cout << "\n    reason: " << text(r, "reason") << "\n";
+  }
+}
+void printStatus(const string &reply) {
+  simdjson::dom::parser parser;
+  element snap = parser.parse(reply);
+  if (flag(snap, "stopped"))
+    cout << "STOPPED: agents cannot send.\n";
+  if (auto e = text(snap, "error"); !e.empty())
+    cout << "Refused: " << e << "\n";
+  printChats(snap);
+  printItems(snap);
+  printRequests(snap);
+}
+bool accepted(const string &reply) {
+  simdjson::dom::parser parser;
+  bool ok = false;
+  return !parser.parse(reply)["accepted"].get(ok) && ok;
+}
+
+// --- commands ----------------------------------------------------------------
+string joinWords(const vector<string> &w, size_t from) {
+  string s;
+  for (size_t i = from; i < w.size(); ++i)
+    s += (s.empty() ? "" : " ") + w[i];
+  return s;
+}
+bool confirm(const string &question) {
+  cout << question << " [y/N] " << flush;
+  string answer;
+  getline(cin, answer);
+  return answer == "y" || answer == "yes";
+}
+string pilotPrefix(element snap) {
+  string_view p;
+  return !snap["pilot"].get(p) && p == "offline" ? "offline " : "pilot ";
+}
+// The selected chat's entry in the chat list.
+optional<element> selectedScope(element snap) {
+  string_view id;
+  simdjson::dom::array chats;
+  if (snap["selected"].get(id) || snap["reader"].get(chats))
+    return nullopt;
+  for (auto c : chats) {
+    string_view cid;
+    if (!c["id"].get(cid) && cid == id)
+      return c;
+  }
+  return nullopt;
+}
+// Same conditions under which the Control Panel enables Approve
+// (SettingsAppView ApprovalCard.usable); empty if it may be approved.
+string notApprovable(element snap, element item) {
+  auto scope = selectedScope(snap);
+  if (!scope)
+    return "its chat is not selected";
+  string_view mode;
+  bool directed = !snap["pilotMode"].get(mode) && mode == "directed";
+  if (!directed && mode != "confirmed")
+    return "the chat is read only";
+  if (flag(snap, "stopped"))
+    return "sending is stopped";
+  bool visible = false;
+  if ((*scope)["visible"].get(visible) || !visible)
+    return "the chat is hidden";
+  if (text(*scope, "peer") != text(item, "peer"))
+    return "the chat changed";
+  int64_t topic;
+  if (item["topic"].get(topic) || to_string(topic) != text(*scope, "topic"))
+    return "the topic changed";
+  if (hasTarget(item) && !has(item, "replyContext"))
+    return "the message it acts on is unavailable";
+  return "";
+}
+// approve: the same command the Control Panel sends for the shown item.
+string approveCommand(element snap, element item) {
+  string_view mode;
+  bool directed = !snap["pilotMode"].get(mode) && mode == "directed";
+  string_view stage;
+  if (item["stage"].get(stage))
+    stage = {};
+  return pilotPrefix(snap) + (directed ? string("submit") : string(stage)) +
+         (has(item, "fileName") ? "file" : "") + " " + text(item, "id");
+}
+// Approve one waiting agent request as the Control Panel does: sending
+// modes are the owner's own policy change, made first; the worker applies
+// everything else on approval. The digest binds what was shown.
+string approveRequest(Channel &ch, const string &id) {
+  simdjson::dom::parser parser;
+  element snap = parser.parse(ch.request("list"));
+  simdjson::dom::array requests;
+  need(!snap["requests"].get(requests), "no requests");
+  for (auto r : requests) {
+    if (text(r, "request_id") != id || !waiting(r))
+      continue;
+    string chat = text(r, "chat"), digest = text(r, "digest"),
+           mode = text(r, "mode");
+    if (!flag(r, "applied_by_worker") && text(r, "setting") == "sending") {
+      simdjson::dom::array chats;
+      need(!snap["reader"].get(chats), "no chat list");
+      string entry;
+      int64_t autonomous = 0;
+      for (auto c : chats)
+        if (text(c, "alias") == chat) {
+          entry = text(c, "id");
+          autonomous = number(c, "auto");
+        }
+      need(!entry.empty(), "the request's chat is gone");
+      simdjson::dom::parser p2;
+      element sel = p2.parse(ch.request("select " + entry));
+      string policy = text(sel, "policyId"), current = text(sel, "pilotMode"),
+             prefix = pilotPrefix(sel);
+      need(!policy.empty() && !current.empty(), "no policy for that chat");
+      auto run = [&](const string &c) {
+        need(accepted(ch.request(c)), "the worker refused the change");
+      };
+      if (mode == "off") {
+        if (autonomous > 0)
+          run("roster auto " + chat + " 0");
+        if (current != "readonly")
+          run(prefix + "policy readonly " + policy);
+      } else if (mode == "approval") {
+        if (current != "directed")
+          run(prefix + "policy directed " + policy);
+      } else if (mode == "autonomous") {
+        if (current != "directed")
+          run(prefix + "policy directed " + policy);
+        run("roster auto " + chat + " " + to_string(number(r, "per_hour")));
+      } else {
+        throw Failure("unknown sending mode in request");
+      }
+    }
+    return ch.request("request approve " + id +
+                      (digest.empty() ? "" : " " + digest));
+  }
+  throw Failure("no such waiting request");
+}
+int review(Channel &ch) {
+  simdjson::dom::parser parser;
+  element snap = parser.parse(ch.request("list"));
+  simdjson::dom::array chats;
+  if (!snap["reader"].get(chats)) {
+    vector<string> ids;
+    for (auto c : chats)
+      if (number(c, "pending"))
+        ids.push_back(text(c, "id"));
+    for (auto &id : ids) {
+      simdjson::dom::parser p2;
+      element s2 = p2.parse(ch.request("select " + id));
+      simdjson::dom::array items;
+      if (s2["items"].get(items))
+        continue;
+      struct Todo {
+        string yes, no, blocked;
+      };
+      vector<Todo> todo;
+      for (auto i : items) {
+        printItem(i);
+        todo.push_back({approveCommand(s2, i),
+                        pilotPrefix(s2) + "reject " + text(i, "id"),
+                        notApprovable(s2, i)});
+      }
+      for (auto &t : todo) {
+        cout << "Action " << t.yes.substr(t.yes.rfind(' ') + 1) << ": ";
+        if (!t.blocked.empty())
+          cout << "cannot be approved (" << t.blocked << "). ";
+        if (t.blocked.empty() && confirm("approve?"))
+          cout << (accepted(ch.request(t.yes)) ? "approved\n" : "refused\n");
+        else if (confirm("reject it?"))
+          cout << (accepted(ch.request(t.no)) ? "rejected\n" : "refused\n");
+      }
+    }
+  }
+  simdjson::dom::array requests;
+  if (!snap["requests"].get(requests)) {
+    vector<string> ids;
+    printRequests(snap);
+    for (auto r : requests)
+      if (waiting(r))
+        ids.push_back(text(r, "request_id"));
+    for (auto &id : ids) {
+      cout << "Request " << id << ": ";
+      if (confirm("approve?"))
+        cout << (accepted(approveRequest(ch, id)) ? "approved\n" : "refused\n");
+      else if (confirm("reject it?"))
+        cout << (accepted(ch.request("request reject " + id)) ? "rejected\n"
+                                                               : "refused\n");
+    }
+  }
+  return 0;
+}
+int enroll(const string &path, const string &option) {
+#ifdef TG_OWNER_FIXTURE
+  (void)option;
+  string kind = "software";
+#else
+  string kind = option == "--software" ? "software"
+                : option == "--uv"     ? "uv"
+                                       : "security";
+#endif
+  checkKeyFile(path, true);
+  vector<string> args{sshKeygen(), "-q", "-f", path, "-C", "tgk owner"};
+  if (kind == "software") {
+    args.insert(args.end(), {"-t", "ed25519"});
+#ifdef TG_OWNER_FIXTURE
+    args.insert(args.end(), {"-N", ""});
+#endif
+  } else {
+    args.insert(args.end(), {"-t", "ecdsa-sk", "-N", ""});
+    if (kind == "uv")
+      args.insert(args.end(), {"-O", "verify-required"});
+    cerr << "Touch your security key when it blinks.\n";
+  }
+  need(runProgram(args, true) == 0, "ssh-keygen could not create the key");
+  checkKeyFile(path);
+  cout << pinOf(path + ".pub", kind == "uv") << "\n";
+  return 0;
+}
+// Proof for `owner rotate PUB SIG`: the new key signs its own pin.
+pair<string, string> rotationProof(const string &key, bool userVerified) {
+  auto pub = pinOf(key + ".pub", userVerified);
+  return {pub, signMessage(key, owner::rotationPayload(pub))};
+}
+// The worker's UID is the only identity Linux can check, so take it from
+// the installed settings or the `tgk` account, never from the socket.
+uid_t workerUid() {
+  if (auto v = getenv("TGK_WORKER_UID"))
+    if (auto uid = ipc::parseUid(v))
+      return *uid;
+  if (auto pw = getpwnam("tgk"))
+    return pw->pw_uid;
+  throw Failure("no worker user: set TGK_WORKER_UID or --service-uid");
+}
+int fixture(vector<string> &w) {
+  // COMMAND [--then COMMAND] --attach-pilot SOCKET KEY [UID]
+  size_t at = 0;
+  while (at < w.size() && w[at] != "--attach-pilot" &&
+         w[at] != "--attach-reader" && w[at] != "--attach-simulation")
+    ++at;
+  need(at + 3 == w.size() || at + 4 == w.size(), "usage");
+  uid_t service = geteuid();
+  if (at + 4 == w.size()) {
+    auto uid = ipc::parseUid(w[at + 3]);
+    need(bool(uid), "usage");
+    service = *uid;
+  }
+  Channel ch(w[at + 1], w[at + 2], service);
+  auto first = ch.request("list");
+  // Refuse a worker of a different kind than requested, as the Swift
+  // fixture does (OwnerChannel.start).
+  {
+    simdjson::dom::parser parser;
+    element snap = parser.parse(first);
+    auto present = [&](const char *field) {
+      simdjson::dom::element v;
+      return !snap[field].get(v) && !v.is_null();
+    };
+    string expected = present("pilot")    ? "--attach-pilot"
+                      : present("reader") ? "--attach-reader"
+                                          : "--attach-simulation";
+    need(w[at] == expected, "different worker kind");
+  }
+  auto reply = ch.request(w[0]);
+  if (at > 2 && w[1] == "--then") {
+    if (!accepted(reply))
+      return 1;
+    reply = ch.request(w[2]);
+  }
+  cout << reply << "\n";
+  return 0;
+}
+} // namespace
+
+int main(int argc, char **argv) try {
+  umask(077);
+  signal(SIGPIPE, SIG_IGN);
+  vector<string> w(argv + 1, argv + argc);
+  if (w.empty()) {
+    cerr << "Usage: tgk-owner [--socket S] [--key K] [--service-uid U] "
+            "status|review|approve ID|reject ID|request approve|reject "
+            "ID|mode ALIAS MODE [N]|telegram-chats|do WORDS|json WORDS|rotate "
+            "NEW_KEY\n"
+            "       tgk-owner enroll KEY [--uv|--software]\n"
+            "       tgk-owner pin KEY.pub [--uv]\n";
+    return 2;
+  }
+  if (w[0] == "enroll" && (w.size() == 2 || w.size() == 3))
+    return enroll(w[1], w.size() == 3 ? w[2] : "");
+  if (w[0] == "pin" && (w.size() == 2 || w.size() == 3)) {
+    cout << pinOf(w[1], w.size() == 3 && w[2] == "--uv") << "\n";
+    return 0;
+  }
+  if (w[0] == "rotate-proof" && w.size() == 2) {
+    auto [pub, proof] = rotationProof(w[1], false);
+    cout << pub << " " << proof << "\n";
+    return 0;
+  }
+  for (auto &a : w)
+    if (a.starts_with("--attach-"))
+      return fixture(w);
+
+  string socketPath = getenv("TGK_SOCKET") ? getenv("TGK_SOCKET") : "";
+  string key = getenv("TGK_OWNER_KEY") ? getenv("TGK_OWNER_KEY") : "";
+  optional<uid_t> service;
+  while (w.size() >= 2 && w[0].starts_with("--")) {
+    if (w[0] == "--socket")
+      socketPath = w[1];
+    else if (w[0] == "--key")
+      key = w[1];
+    else if (w[0] == "--service-uid") {
+      service = ipc::parseUid(w[1]);
+      need(bool(service), "invalid --service-uid");
+    } else
+      break;
+    w.erase(w.begin(), w.begin() + 2);
+  }
+  need(!socketPath.empty() && !key.empty() && !w.empty(),
+       "set --socket and --key (or TGK_SOCKET and TGK_OWNER_KEY)");
+  uid_t worker = service ? *service : workerUid();
+  // A worker running as you could be any process of yours.
+  need(service || worker != geteuid(),
+       "the worker must run as its own user (pass --service-uid to override)");
+  Channel ch(socketPath, key, worker);
+  auto list = ch.request("list");
+  const auto &cmd = w[0];
+  if (cmd == "status") {
+    printStatus(list);
+    return 0;
+  }
+  if (cmd == "review")
+    return review(ch);
+  if ((cmd == "approve" || cmd == "reject") && w.size() == 2) {
+    simdjson::dom::parser parser;
+    element snap = parser.parse(list);
+    simdjson::dom::array items;
+    if (!snap["items"].get(items))
+      for (auto i : items)
+        if (text(i, "id") == w[1]) {
+          printItem(i);
+          if (cmd == "approve") {
+            auto why = notApprovable(snap, i);
+            need(why.empty(), ("cannot be approved: " + why).c_str());
+          }
+          auto command = cmd == "approve"
+                             ? approveCommand(snap, i)
+                             : pilotPrefix(snap) + "reject " + w[1];
+          auto reply = ch.request(command);
+          printStatus(reply);
+          return accepted(reply) ? 0 : 1;
+        }
+    cerr << "No such pending action in the selected chat (select it with: do "
+            "select CHAT_ID)\n";
+    return 1;
+  }
+  if (cmd == "mode" && (w.size() == 3 || w.size() == 4)) {
+    simdjson::dom::parser parser;
+    element snap = parser.parse(list);
+    simdjson::dom::array chats;
+    need(!snap["reader"].get(chats), "no chat list");
+    for (auto c : chats) {
+      if (text(c, "alias") != w[1])
+        continue;
+      string id = text(c, "id"), policy = text(c, "policyId"),
+             current = text(c, "mode"), prefix = pilotPrefix(snap);
+      auto autonomous = number(c, "auto");
+      need(!policy.empty(), "this chat has no policy yet; try again shortly");
+      string reply;
+      auto run = [&](const string &command) {
+        reply = ch.request(command);
+        need(accepted(reply), "the worker refused the change");
+      };
+      // Same order as the Control Panel (SettingsAppView setLevel).
+      if (w[2] == "readonly" && w.size() == 3) {
+        if (current != "readonly")
+          run(prefix + "set readonly " + id + " " + policy);
+      } else if (w[2] == "approval" && w.size() == 3) {
+        if (autonomous > 0)
+          run("roster auto " + w[1] + " 0");
+        if (current != "directed")
+          run(prefix + "set directed " + id + " " + policy);
+      } else if (w[2] == "autonomous") {
+        string rate = w.size() == 4 ? w[3] : "10";
+        need(rate.find_first_not_of("0123456789") == rate.npos &&
+                 !rate.empty() && rate.size() <= 2 && stoi(rate) >= 1 &&
+                 stoi(rate) <= 60,
+             "per hour must be 1 to 60");
+        if (!confirm("Let agents send to " + w[1] + " up to " + rate +
+                     " times an hour as you, without asking?"))
+          return 1;
+        if (current != "directed")
+          run(prefix + "set directed " + id + " " + policy);
+        run("roster auto " + w[1] + " " + rate);
+      } else {
+        cerr << "Usage: mode ALIAS readonly|approval|autonomous [PER_HOUR]\n";
+        return 2;
+      }
+      printStatus(reply.empty() ? ch.request("list") : reply);
+      return 0;
+    }
+    cerr << "Unknown alias\n";
+    return 1;
+  }
+  if (cmd == "telegram-chats") {
+    simdjson::dom::parser parser;
+    element snap = parser.parse(ch.request("directory"));
+    simdjson::dom::array chats;
+    need(!snap["directory"].get(chats), "no chat directory");
+    for (auto c : chats)
+      cout << text(c, "chat_id") << "  " << text(c, "type") << "  "
+           << text(c, "title")
+           << (text(c, "alias").empty() ? "" : "  (added as " + text(c, "alias") + ")")
+           << "\n";
+    return 0;
+  }
+  if (cmd == "rotate" && (w.size() == 2 || (w.size() == 3 && w[2] == "--uv"))) {
+    auto [pub, proof] = rotationProof(w[1], w.size() == 3);
+    auto reply = ch.request("owner rotate " + pub + " " + proof);
+    printStatus(reply);
+    if (accepted(reply))
+      cout << "Owner key replaced. Use " << w[1]
+           << " from now on: set TGK_OWNER_KEY in "
+              "~/.config/tgk/owner.env.\n";
+    return accepted(reply) ? 0 : 1;
+  }
+  if (cmd == "request" && w.size() == 3 && w[1] == "approve") {
+    auto reply = approveRequest(ch, w[2]);
+    printStatus(reply);
+    return accepted(reply) ? 0 : 1;
+  }
+  if ((cmd == "do" || cmd == "json" || cmd == "request") && w.size() >= 2) {
+    auto command = cmd == "request" ? joinWords(w, 0) : joinWords(w, 1);
+    auto reply = ch.request(command);
+    if (cmd == "json")
+      // Raw JSON for scripts; on a terminal, escape what could control it.
+      cout << (isatty(STDOUT_FILENO) ? tg::reviewText(reply) : reply) << "\n";
+    else
+      printStatus(reply);
+    return accepted(reply) ? 0 : 1;
+  }
+  cerr << "Unknown command\n";
+  return 2;
+} catch (const exception &e) {
+  cerr << "tgk-owner: " << tg::reviewText(e.what()) << "\n";
+  return 1;
+}

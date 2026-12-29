@@ -5,15 +5,15 @@ out="$PWD/build/runs/review-$(date +%Y%m%d-%H%M%S)-$$"
 mkdir -p build/runs
 mkdir -m 700 "$out"
 echo "$out"
-app="$out/tgairlock Control Panel.app"
+app="$out/tgk Control Panel.app"
 bin="$app/Contents/MacOS"
 mkdir -p "$bin"
 (
- uv run --no-project --with ninja sh -ec 'cmake --preset release && cmake --build --preset release --target tgairlockd tgairlock'
+ uv run --no-project --with ninja sh -ec 'cmake --preset release && cmake --build --preset release --target tgkd tgk-mcp'
  swiftc -swift-version 6 -parse-as-library -O admin/Models/Proposal.swift admin/Services/PersistentOwner.swift script/enroll.swift -o build/release/tg-enroll
- cp build/release/tgairlockd "$bin/"
+ cp build/release/tgkd "$bin/"
  (
-   set -- build/release/tgairlockd
+   set -- build/release/tgkd
    for target in build/native/td_reader build/native/td_pilot; do
      if test -x "$target"; then set -- "$@" "$target"; fi
    done
@@ -23,19 +23,19 @@ mkdir -p "$bin"
  mkdir -p "$app/Contents/Resources"
  cp admin/Assets/AppIcon.icns "$app/Contents/Resources/"
  swiftc -swift-version 6 -parse-as-library -O -target "$(uname -m)-apple-macos14.0" admin/*/*.swift "$out/WorkerPins.swift" -o "$bin/Review"
- codesign --force --sign - "$bin/tgairlockd"
+ codesign --force --sign - "$bin/tgkd"
  codesign --force --sign - "$app"
  codesign --verify --deep --strict "$app"
  # Publish a ready-to-open copy so script/open_review.sh never has to build.
  # Each build gets its own folder; build/app/current points at the newest.
  ready="build/app/$(basename "$out")"
  mkdir -p "$ready"
- ditto "$app" "$ready/tgairlock Control Panel.app"
+ ditto "$app" "$ready/tgk Control Panel.app"
  cp "$out/WorkerPins.swift" "$ready/"
  ln -sfn "$(basename "$out")" build/app/current
 ) >>"$out/build.log" 2>&1
 case "${1:-}" in
- --build-only) echo "Ready: $PWD/build/app/current/tgairlock Control Panel.app" ;;
+ --build-only) echo "Ready: $PWD/build/app/current/tgk Control Panel.app" ;;
  --attach-simulation|--attach-reader|--attach-pilot)
    if [ "$#" = 4 ]; then open -n "$app" --args "$1" "$2" "$3" "$4"; else test "$#" = 3 && open -n "$app" --args "$1" "$2" "$3"; fi ;;
  --verify|--verify-reader)

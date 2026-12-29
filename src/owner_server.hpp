@@ -22,7 +22,7 @@ inline void ownerSession(int fd, string key, Clock now, Responder respond) {
     owner::Verifier verifier(key);
     auto nonce = verifier.challenge(now());
     check(ipc::sendFrame(fd, nonce));
-    auto proof = ipc::frame(fd, 160);
+    auto proof = ipc::frame(fd, owner::signatureHexLimit);
     check(proof && verifier.verify("open", *proof, now()));
     check(!setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout));
     for (;;) {

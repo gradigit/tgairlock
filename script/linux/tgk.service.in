@@ -1,0 +1,52 @@
+# tgk worker: holds the Telegram session as its own user and serves
+# agents and the owner on Unix sockets in /var/lib/tgk.
+# Written by script/linux/install.sh; @...@ values are filled in there.
+[Unit]
+Description=tgk Telegram worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tgk
+Group=tgk
+ExecStart=/usr/local/libexec/tgk/td_pilot --prod-send-list /var/lib/tgk/worker.sock --client-uid @CLIENT_UID@ --owner-uid @OWNER_UID@ --owner-key @OWNER_KEY@
+# Restart after a crash; a clean exit (for example "log in again") stays down.
+Restart=on-failure
+RestartSec=30
+# Exit 2: invalid arguments or no saved login yet (run the first-login
+# command). A restart cannot fix either, so stay stopped.
+RestartPreventExitStatus=2
+# The socket folder must be exactly 0710 and owned by the worker's group.
+StateDirectory=tgk
+StateDirectoryMode=0710
+UMask=0077
+LimitNOFILE=8192
+LimitCORE=0
+# Hardening. TDLib needs only the network and its state folder.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -101,7 +101,7 @@ struct Client {
           !setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout));
     auto hello = rpc(
         "initialize",
-        R"({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"tg","version":"0.1"}})");
+        R"({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"tgk","version":"0.1"}})");
     check(hello["capabilities"]["tools"].is_object());
     string ack = R"({"jsonrpc":"2.0","method":"notifications/initialized"})";
     check(ipc::sendFrame(fd, ack) && ipc::frame(fd) == "+ready");
@@ -228,7 +228,7 @@ string printResult(simdjson::dom::element result) {
                                         : ".jpg";
       const char *base = getenv("TMPDIR");
       string path =
-          string(base && *base ? base : "/tmp/") + "/tgairlock-XXXXXX" + ext;
+          string(base && *base ? base : "/tmp/") + "/tgk-XXXXXX" + ext;
       vector<char> name(path.begin(), path.end());
       name.push_back(0);
       int fd = mkstemps(name.data(), int(strlen(ext)));

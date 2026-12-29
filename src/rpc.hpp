@@ -41,17 +41,17 @@ void validate(Json j, unsigned depth = 0) {
   require(depth < 24);
   if (j.is_object()) {
     set<string_view> seen;
-    for (auto [k, v] : j.get_object().value()) {
+    for (auto [k, v] : simdjson::dom::object(j.get_object().value())) {
       require(seen.emplace(k).second);
       validate(v, depth + 1);
     }
   } else if (j.is_array()) {
-    for (auto v : j.get_array().value())
+    for (auto v : simdjson::dom::array(j.get_array().value()))
       validate(v, depth + 1);
   }
 }
 void fields(Json j, initializer_list<string_view> names) {
-  for (auto [k, v] : j.get_object().value())
+  for (auto [k, v] : simdjson::dom::object(j.get_object().value()))
     require(find(names.begin(), names.end(), k) != names.end());
 }
 string_view str(Json j, string_view key) { return j[key].get_string().value(); }
@@ -209,7 +209,7 @@ struct Session {
           version = "2025-11-25";
         result =
             R"({"protocolVersion":")" + string(version) +
-            R"(","capabilities":{"tools":{}},"serverInfo":{"name":"tgairlock","version":"0.1.0"}})";
+            R"(","capabilities":{"tools":{}},"serverInfo":{"name":"tgk","version":"0.1.0"}})";
         state = negotiated;
       } else if (method == "ping")
         result = "{}";
@@ -261,8 +261,7 @@ int acceptClients(int fd, uid_t allowed = geteuid(), uid_t second = 0) {
       return 1;
     }
     uid_t uid;
-    gid_t gid;
-    if (getpeereid(peer, &uid, &gid) ||
+    if (!platform::peerUid(peer, uid) ||
         (uid != allowed && (!second || uid != second)) || clients >= 64 ||
         !ipc::nonblocking(peer)) {
       close(peer);
@@ -274,8 +273,19 @@ int acceptClients(int fd, uid_t allowed = geteuid(), uid_t second = 0) {
     // 8 KiB, any larger reply (tools/list, list_chats with many chats)
     // depended on scheduling luck, and failed for a background launchd
     // service. A stalled client still fills this and is dropped.
+    // Linux caps this at net.core.wmem_max; the installer raises that
+    // (script/linux/install.sh). Warn once if a whole reply cannot fit.
     int buffer = int(ipc::limit) + 4096;
     setsockopt(peer, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof buffer);
+    static atomic<bool> warned{};
+    int got = 0;
+    socklen_t size = sizeof got;
+    if (!getsockopt(peer, SOL_SOCKET, SO_SNDBUF, &got, &size) &&
+        got < buffer && !warned.exchange(true))
+      cerr << "Socket send buffer is " << got << " bytes, below " << buffer
+           << "; large replies may fail on a busy machine. Raise "
+              "net.core.wmem_max."
+           << endl;
     ++clients;
     try {
       thread(serve, peer, uid).detach();

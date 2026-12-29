@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 from e2e import child, call, send
+from platform_support import MAC, add_acl, clear_acl
 
 if not __debug__: raise RuntimeError("assertions required")
 binary, daemon, adapter = sys.argv[1:]
@@ -28,7 +29,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as folder:
     run("enroll",folder+"/alias/owner",ok=False)
     run("enroll",folder+"/alias//owner",ok=False)
     assert not os.path.lexists(shared+"/owner")
-    subprocess.run(["chmod","+a","everyone deny writeextattr",shared],check=True)
+    add_acl(shared)
     run("enroll",shared+"/owner",ok=False)
     assert not os.path.lexists(shared+"/owner")
     public=run("enroll",key)
@@ -36,8 +37,23 @@ with tempfile.TemporaryDirectory(dir="/tmp") as folder:
     run("enroll",key,ok=False)
     run("enroll",key+"-other")
     # An untrusted same-UID listener must never receive an opening signature.
+    # macOS checks the worker's code signature. Linux identifies the worker
+    # by its UID only: a socket not owned by the expected worker user is
+    # refused before connecting (real installs run the worker as its own user).
     fake = folder + "/fake"
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+    if not MAC:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(fake+".owner")
+            listener.listen()
+            listener.settimeout(1)
+            run("list","--attach-simulation",fake,key,str(os.geteuid()+1),ok=False)
+            try:
+                listener.accept()
+                raise AssertionError("connected to a socket of the wrong user")
+            except socket.timeout:
+                pass
+    if MAC:
+     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(fake+".owner")
         listener.listen()
         listener.settimeout(4)
@@ -52,8 +68,8 @@ with tempfile.TemporaryDirectory(dir="/tmp") as folder:
                     pass
             assert client.wait(timeout=4)==1
     # The same daemon name and protocol from a different build must fail too.
-    debug = "build/debug/tgairlockd"
-    if os.path.isfile(debug):
+    debug = "build/debug/tgkd"
+    if MAC and os.path.isfile(debug):
         alternate = folder + "/alternate"
         os.mkdir(alternate, 0o700)
         other_path = alternate + "/ipc"
@@ -78,11 +94,11 @@ with tempfile.TemporaryDirectory(dir="/tmp") as folder:
         finally:
             os.chmod(folder,0o700)
         for item in (folder,key):
-            subprocess.run(["chmod","+a","everyone deny writeextattr",item],check=True)
+            add_acl(item)
             try:
                 run("list","--attach-simulation",path,key,ok=False)
             finally:
-                subprocess.run(["chmod","-N",item],check=True)
+                clear_acl(item)
         os.link(key,key+".hard")
         run("list","--attach-simulation",path,key,ok=False)
         os.remove(key+".hard")
@@ -143,4 +159,4 @@ with tempfile.TemporaryDirectory(dir="/tmp") as folder:
     with start() as server:
         assert server.stdout.readline()=="ready\n"
         assert owner("list")["stopped"]
-print("Swift owner reconnect, rejected unpaired clients, signed decisions, retained permissions and stop passed")
+print(("Swift" if MAC else "Terminal") + " owner reconnect, rejected unpaired clients, signed decisions, retained permissions and stop passed")

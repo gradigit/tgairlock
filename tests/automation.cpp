@@ -1,3 +1,4 @@
+#include "platform.hpp"
 #include "fixtures.hpp"
 #include "outbox.hpp"
 #include <atomic>
@@ -7,7 +8,7 @@
 #include <unistd.h>
 using namespace tg;
 int main() {
-  char dir[] = "/private/tmp/tg-auto-XXXXXX";
+  char dir[] = TG_TMP "/tg-auto-XXXXXX";
   CHECK(mkdtemp(dir));
   auto path = std::string(dir) + "/db";
   auto r = rules;

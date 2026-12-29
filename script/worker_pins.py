@@ -5,7 +5,7 @@ import re
 import subprocess
 import sys
 
-modes = {"tgairlockd": "simulation", "td_daemon_fixture": "simulation",
+modes = {"tgkd": "simulation", "td_daemon_fixture": "simulation",
          "td_reader": "reader", "td_pilot": "pilot"}
 parser = argparse.ArgumentParser()
 parser.add_argument("--output", type=Path)

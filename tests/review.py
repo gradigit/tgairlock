@@ -9,14 +9,14 @@ def main(app):
         path=None
         for _ in range(100):
             ps=sp.check_output(["ps","-axo","command="],text=True)
-            prefix=str(app/"Contents/MacOS/tgairlockd")+" --owner-simulation "
+            prefix=str(app/"Contents/MacOS/tgkd")+" --owner-simulation "
             paths=[s[len(prefix):] for s in ps.splitlines() if s.startswith(prefix)]
             if len(paths)==1 and Path(paths[0]).is_socket():
                 path=paths[0]
                 break
             time.sleep(.1)
         assert path
-        with child("build/release/tgairlock",path) as p:
+        with child("build/release/tgk-mcp",path) as p:
             send(p,"initialize",{"protocolVersion":"2025-11-25","clientInfo":{},"capabilities":{}})
             send(p,"notifications/initialized",{},None)
             args=dict(chat="c1",action_id="73")

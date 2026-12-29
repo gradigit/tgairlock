@@ -26,7 +26,7 @@ def check(root, binary, endpoint=None, transitions=()):
         (root / link.parent).mkdir(parents=True, exist_ok=True)
         (root / link).symlink_to(os.readlink(link))
     path = endpoint or str(root / "s.sock")
-    bridge_args = [path, *worker_pin(Path(binary).with_name("tgairlockd"))]
+    bridge_args = [path, *worker_pin(Path(binary).with_name("tgkd"))]
     env = dict(
         PATH=os.environ["PATH"],
         HOME=str(root),
@@ -71,7 +71,7 @@ def check(root, binary, endpoint=None, transitions=()):
     service = (
         nullcontext()
         if endpoint
-        else child(str(Path(binary).with_name("tgairlockd")), "--synthetic", path)
+        else child(str(Path(binary).with_name("tgkd")), "--synthetic", path)
     )
     with service as server:
         if server:
@@ -191,7 +191,7 @@ if __name__ == "__main__":
     ):
         sys.stdout = log
         try:
-            check(Path(d).resolve(), str(Path("build/release/tgairlock").resolve()))
+            check(Path(d).resolve(), str(Path("build/release/tgk-mcp").resolve()))
         except BaseException as e:
             print("FAILED", type(e).__name__)
             raise

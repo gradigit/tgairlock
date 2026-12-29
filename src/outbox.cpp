@@ -1,6 +1,5 @@
 #include "outbox.hpp"
 #include "upload.hpp"
-#include <CommonCrypto/CommonDigest.h>
 #include <filesystem>
 #include <sqlite3.h>
 #include <stdexcept>
@@ -45,7 +44,7 @@ std::string domain(Scope s) {
 } // namespace
 std::string fingerprint(const Action &a) {
   auto &t = a.task;
-  std::string s = "tgairlock-action-v1/" + domain(t.scope) + "/" +
+  std::string s = "tgk-action-v1/" + domain(t.scope) + "/" +
                   std::to_string(t.id) + "/" + std::to_string(int(t.op)) + "/" +
                   std::to_string(t.target) + "/" + std::to_string(t.upload) +
                   "/";
@@ -62,11 +61,10 @@ std::string fingerprint(const Action &a) {
   s += std::to_string(a.bytes.size()) + ":";
   // Preserve the v1 length-prefixed wire image without building a second
   // multi-megabyte string for the file and suffix.
-  CC_SHA256_CTX hash;
+  Sha256 hash;
   if (!a.bytes.empty()) {
-    CC_SHA256_Init(&hash);
-    CC_SHA256_Update(&hash, s.data(), CC_LONG(s.size()));
-    CC_SHA256_Update(&hash, a.bytes.data(), CC_LONG(a.bytes.size()));
+    hash.update(s);
+    hash.update({reinterpret_cast<const char *>(a.bytes.data()), a.bytes.size()});
     s.clear();
   }
   if (a.replyContext) {
@@ -98,10 +96,8 @@ std::string fingerprint(const Action &a) {
   if (a.bytes.empty())
     return sha256(s);
   if (!s.empty())
-    CC_SHA256_Update(&hash, s.data(), CC_LONG(s.size()));
-  unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-  CC_SHA256_Final(digest, &hash);
-  return hexString(digest, sizeof digest);
+    hash.update(s);
+  return hash.hex();
 }
 Outbox::Outbox(const char *path, Rules r, Transport t, BeginCheck check,
                bool primary, Store store, std::string_view pilotOwner)

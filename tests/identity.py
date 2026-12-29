@@ -2,6 +2,7 @@
 import os
 import socket
 from worker_identity import worker_pin
+from platform_support import MAC, add_acl, clear_acl
 from pathlib import Path
 import subprocess
 import sys
@@ -9,7 +10,8 @@ import tempfile
 from e2e import child, send, call
 
 daemon, bridge, cli = sys.argv[1:]
-pin = worker_pin(daemon)
+# Linux cannot pin a build (no code-signing identity): the pin must fail closed.
+pin = worker_pin(daemon) if MAC else ["--worker-cdhash", "a"*40]
 uid = str(os.geteuid())
 other = str(os.geteuid() + 1)
 assert os.geteuid() and os.getegid()
@@ -38,23 +40,23 @@ with tempfile.TemporaryDirectory(dir="/tmp") as root:
         assert result.returncode == 1 and not result.stdout
         assert server.poll() is None
     for item in (state,directory/"ipc.lock"):
-        subprocess.run(["chmod","+a","everyone deny writeextattr",item],check=True)
+        add_acl(item)
         try:
             assert run(*isolated,other).returncode==1
         finally:
-            subprocess.run(["chmod","-N",item],check=True)
+            clear_acl(item)
     state.chmod(0o750)
     assert run(*isolated,other).returncode == 1
     directory.chmod(0o700)
     # A private POSIX mode can coexist with extra macOS ACL entries.
     for item in (directory, directory/"ipc.lock"):
-        subprocess.run(["chmod","+a","everyone deny writeextattr",item],check=True)
+        add_acl(item)
         try:
             with child(daemon,"--synthetic",path) as blocked:
                 assert blocked.stdout.readline() == "", item.name
                 assert blocked.wait(timeout=4) == 1
         finally:
-            subprocess.run(["chmod","-N",item],check=True)
+            clear_acl(item)
     with child(daemon,"--synthetic",path) as server:
         assert server.stdout.readline()=="ready\n"
         for binary, args in [(bridge,[path]),(cli,["--socket",path])]:
@@ -68,7 +70,12 @@ with tempfile.TemporaryDirectory(dir="/tmp") as root:
             for invalid in ("","a"*39,"X"*40,"a"*41):
                 assert run(binary,*prefix,path,pin[0],invalid,*command).returncode==2
             assert run(binary,*prefix,path,pin[0],"0"*40,*command).returncode==1
-            assert run(binary,*prefix,path,"--service-uid",uid,*pin,*command).returncode==0
+            assert run(binary,*prefix,path,"--service-uid",uid,*pin,*command).returncode==(0 if MAC else 1)
+        if not MAC:
+            # On Linux the worker is identified by its UID only; a same-user
+            # impostor cannot be told apart, so run the worker as its own user.
+            print("UID mismatch denied on both ends, private state; Linux refuses build pins")
+            sys.exit(0)
         with child(bridge,path,"--service-uid",uid,*pin) as agent:
             send(agent,"initialize",{"protocolVersion":"2025-11-25","clientInfo":{},"capabilities":{}})
             send(agent,"notifications/initialized",{},None)

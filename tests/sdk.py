@@ -12,9 +12,9 @@ async def run():
     binaries=Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(dir="/tmp") as root:
         path=root+"/qa.sock"
-        with child(binaries/"tgairlockd","--synthetic",path) as daemon:
+        with child(binaries/"tgkd","--synthetic",path) as daemon:
             assert daemon.stdout.readline()=="ready\n"
-            params=StdioServerParameters(command=str(binaries/"tgairlock"),args=[path])
+            params=StdioServerParameters(command=str(binaries/"tgk-mcp"),args=[path])
             async with stdio_client(params) as streams, ClientSession(*streams) as session:
                 init=await session.initialize()
                 print(init.serverInfo.name, init.protocolVersion)

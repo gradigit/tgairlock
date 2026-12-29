@@ -16,7 +16,7 @@ import SwiftUI
 @main struct ReviewApp: App {
     @NSApplicationDelegateAdaptor(Delegate.self) var delegate
     var body: some Scene {
-        Window("tgairlock Control Panel", id: "review") {
+        Window("tgk Control Panel", id: "review") {
             ContentView(store: delegate.store)
         }
     }

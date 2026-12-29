@@ -11,5 +11,8 @@ for p in debug release sanitize; do
  cmake --build --preset "$p"
  ctest --preset "$p" -V
 done
-uv run --no-project --with mcp==1.30.0 python3 tests/sdk.py build/release
-sh script/check_owner.sh
+if command -v uv >/dev/null; then
+ uv run --no-project --with mcp==1.30.0 python3 tests/sdk.py build/release
+fi
+# The Swift owner app exists only on macOS; Linux runs tests/review_text.cpp.
+if [ "$(uname)" = Darwin ]; then sh script/check_owner.sh; fi

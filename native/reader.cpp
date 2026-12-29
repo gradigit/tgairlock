@@ -90,7 +90,7 @@ optional<string> loadRotation(const string &path) {
   string text;
   bool ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_nlink == 1 &&
             st.st_uid == geteuid() && (st.st_mode & 07777) == 0600 &&
-            st.st_size < 1024;
+            st.st_size < 8192; // Linux keys and signatures are longer
   if (ok) {
     text.resize(size_t(st.st_size));
     ok = read(fd, text.data(), text.size()) == ssize_t(text.size());
@@ -99,12 +99,12 @@ optional<string> loadRotation(const string &path) {
   istringstream in(text);
   string magic, pub, sig;
   if (!ok || !(in >> magic >> pub >> sig) ||
-      magic != "tgairlock-owner-rotation-v1" || !owner::verifyRotation(pub, sig))
+      magic != "tgk-owner-rotation-v1" || !owner::verifyRotation(pub, sig))
     throw runtime_error("invalid owner rotation");
   return pub;
 }
 void saveRotation(const string &path, const string &pub, const string &sig) {
-  auto text = "tgairlock-owner-rotation-v1 " + pub + " " + sig + "\n";
+  auto text = "tgk-owner-rotation-v1 " + pub + " " + sig + "\n";
   auto tmp = path + ".tmp";
   unlink(tmp.c_str());
   int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC |
@@ -183,10 +183,10 @@ unique_ptr<ReaderAccess> readerAccess;
 Id replayTime = 0;
 Id continuousMs() {
   return replayTime ? replayTime
-                    : clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1000000 + 1;
+                    : platform::continuousNanos() / 1000000 + 1;
 }
 Id ownerTime() {
-  return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1000000000 + 1;
+  return platform::continuousNanos() / 1000000000 + 1;
 }
 #ifdef TG_TEST_WRITER
 unique_ptr<Pilot> pilot;
@@ -546,7 +546,7 @@ string requestDigest(const SettingRequest &r) {
   string members;
   for (auto m : r.members)
     members += to_string(m) + ",";
-  return sha256("tgairlock-request-v1\n" + to_string(r.id) + "\n" + r.setting +
+  return sha256("tgk-request-v1\n" + to_string(r.id) + "\n" + r.setting +
                 "\n" + r.alias + "\n" + r.value + "\n" + r.command + "\n" +
                 r.mode + "\n" + to_string(r.perHour) + "\n" + r.title + "\n" +
                 r.join + "\n" + members);
@@ -683,7 +683,7 @@ string adminResult(string_view name, Json args) {
               r.value.find('\0') == string::npos &&
               r.value.find('\n') == string::npos);
       if (!args["user_ids"].error())
-        for (auto u : args["user_ids"].get_array().value()) {
+        for (auto u : simdjson::dom::array(args["user_ids"].get_array().value())) {
           auto text = u.get_string().value();
           api::int53 id = 0;
           auto parsed = from_chars(text.data(), text.data() + text.size(), id);
@@ -1315,7 +1315,7 @@ string searchResult(uid_t principal, Json args) {
   bool deep = !args["deep"].error() && args["deep"].get_bool().value();
   set<string> wanted;
   if (!args["chats"].error())
-    for (auto c : args["chats"].get_array().value())
+    for (auto c : simdjson::dom::array(args["chats"].get_array().value()))
       wanted.insert(string(c.get_string().value()));
 
   struct Row {
@@ -1443,7 +1443,7 @@ string waitResult(uid_t principal, Json args) {
   }
   set<string> wanted;
   if (!args["chats"].error())
-    for (auto c : args["chats"].get_array().value())
+    for (auto c : simdjson::dom::array(args["chats"].get_array().value()))
       wanted.insert(string(c.get_string().value()));
   map<string, Id> position;
   bool fresh = args["cursor"].error();

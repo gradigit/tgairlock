@@ -27,14 +27,14 @@ with tempfile.TemporaryDirectory(dir="/tmp") as root:
         call(agent, "propose_action", chat="approved", action_id=str(n), operation="send", text=f"note {n}")
         return state(agent, n)
     def open_agent():
-        a = child("build/release/tgairlock", path)
+        a = child("build/release/tgk-mcp", path)
         return a
     with child(*args) as server:
         session(server)
         policy = owner("list")["policyId"]
         assert owner("offline policy directed " + policy)["accepted"]
         assert owner("offline auto 1")["accepted"]
-        with child("build/release/tgairlock", path) as agent:
+        with child("build/release/tgk-mcp", path) as agent:
             send(agent, "initialize", dict(protocolVersion="2025-11-25", clientInfo={}, capabilities={}))
             send(agent, "notifications/initialized", {}, None)
             assert propose(agent, 601) != "instruction"      # sent by the worker itself
@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as root:
     with child(*args) as server:
         session(server)
         assert owner("offline auto 1")["accepted"]
-        with child("build/release/tgairlock", path) as agent:
+        with child("build/release/tgk-mcp", path) as agent:
             send(agent, "initialize", dict(protocolVersion="2025-11-25", clientInfo={}, capabilities={}))
             send(agent, "notifications/initialized", {}, None)
             # Before the fix the in-memory count was empty here and this sent.
@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as root:
         assert owner("offline auto 4")["accepted"]
         states = {}
         def agent_burst(n):
-            with child("build/release/tgairlock", path) as agent:
+            with child("build/release/tgk-mcp", path) as agent:
                 send(agent, "initialize", dict(protocolVersion="2025-11-25", clientInfo={}, capabilities={}))
                 send(agent, "notifications/initialized", {}, None)
                 states[n] = propose(agent, n)

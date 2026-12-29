@@ -17,10 +17,10 @@ def exercise(decision, folder):
                                        text=True, timeout=8).strip()
     public = owner("enroll", key)
     def worker():
-        return child("build/release/tgairlockd", "--persistent-simulation", path, public)
+        return child("build/release/tgkd", "--persistent-simulation", path, public)
     with worker() as first:
         assert first.stdout.readline()=="ready\n"
-        with child("build/release/tgairlock", path) as agent:
+        with child("build/release/tgk-mcp", path) as agent:
             send(agent,"initialize",dict(protocolVersion="2025-11-25",clientInfo={},capabilities={}))
             send(agent,"notifications/initialized",{},None)
             ref=dict(chat="c1",action_id="501")

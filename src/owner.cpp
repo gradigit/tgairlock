@@ -99,7 +99,7 @@ void review(Session &session) {
 } // namespace
 int main(int argc, char **argv) try {
   if (argc != 3 || string_view(argv[1]) != "--simulation") {
-    cerr << "Usage: tg-owner --simulation /private/directory/service.sock\n";
+    cerr << "Usage: tgk-sim-owner --simulation /private/directory/service.sock\n";
     return 2;
   }
 #ifndef TG_OWNER_SOFTWARE_TEST
@@ -108,13 +108,15 @@ int main(int argc, char **argv) try {
       return 2;
 #endif
   signal(SIGPIPE, SIG_IGN);
-  auto exe = filesystem::canonical(argv[0]).parent_path() / "tgairlockd";
+  auto exe = filesystem::canonical(argv[0]).parent_path() / "tgkd";
   int requests[2], responses[2];
   if (pipe(requests) || pipe(responses))
     return 1;
   pid_t child;
   posix_spawnattr_t attr;
   posix_spawn_file_actions_t actions;
+  // Only stdin, stdout and stderr reach the worker.
+#ifdef __APPLE__
   if (posix_spawnattr_init(&attr) ||
       posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT) ||
       posix_spawn_file_actions_init(&actions) ||
@@ -122,6 +124,13 @@ int main(int argc, char **argv) try {
       posix_spawn_file_actions_adddup2(&actions, responses[1], 1) ||
       posix_spawn_file_actions_addinherit_np(&actions, 2))
     return 1;
+#else
+  if (posix_spawnattr_init(&attr) || posix_spawn_file_actions_init(&actions) ||
+      posix_spawn_file_actions_adddup2(&actions, requests[0], 0) ||
+      posix_spawn_file_actions_adddup2(&actions, responses[1], 1) ||
+      posix_spawn_file_actions_addclosefrom_np(&actions, 3))
+    return 1;
+#endif
   char mode[] = "--signed-simulation";
   char *args[] = {argv[0], mode, argv[2], nullptr}, *env[] = {nullptr};
   int error = posix_spawn(&child, exe.c_str(), &actions, &attr, args, env);

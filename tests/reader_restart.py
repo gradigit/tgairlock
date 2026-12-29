@@ -61,7 +61,7 @@ def exercise(split):
         with child(*args) as server:
             ready(server)
             assert [r["id"] for r in owner("list")["reader"]] == ["1", "3"]
-            with child("build/release/tgairlock", endpoint) as agent:
+            with child("build/release/tgk-mcp", endpoint) as agent:
                 send(
                     agent,
                     "initialize",
@@ -85,10 +85,10 @@ def exercise(split):
             ready(server)
             assert owner("list")["reader"] == []
             listing = subprocess.check_output(
-                ["build/release/tg", "--socket", endpoint, "chats"], timeout=5
+                ["build/release/tgk", "--socket", endpoint, "chats"], timeout=5
             )
             assert json.loads(listing) == {"chats": []}
-        marker = root / "svc.offline-owner" / ".tgairlock-test-v1"
+        marker = root / "svc.offline-owner" / ".tgk-test-v1"
         saved = marker.read_bytes()
         # Changing state underneath a running worker must prevent a signed
         # acknowledgment and end the worker before it accepts more requests.

@@ -17,9 +17,9 @@ unset DESTDIR
 mkdir -m 700 "$1"
 mkdir -m 700 "$1/payload"
 for tree in build/release build/native; do
-  cmake --install "$tree" --component tgairlock --prefix "$1/payload"
+  cmake --install "$tree" --component tgk --prefix "$1/payload"
 done
-for name in tg tgairlock tg-owner tgairlockd td_reader td_pilot; do
+for name in tgk tgk-mcp tgk-sim-owner tgkd td_reader td_pilot; do
   file="$1/payload/bin/$name"
   test -f "$file" && test ! -L "$file" || exit 1
   chmod 500 "$file"

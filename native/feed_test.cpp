@@ -317,7 +317,7 @@ static void directProbe() {
 // then resumes below the stored range until the chat start; a third run
 // needs only the catch-up page. Hiding the chat deletes its file.
 static void savedBackfill() {
-  char folder[] = "/tmp/tgairlock-feed-XXXXXX";
+  char folder[] = "/tmp/tgk-feed-XXXXXX";
   CHECK(mkdtemp(folder));
   char real[PATH_MAX];
   CHECK(realpath(folder, real));

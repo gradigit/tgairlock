@@ -1,3 +1,4 @@
+#include "platform.hpp"
 #include "dispatch.hpp"
 #include "photo_fixture.hpp"
 #include <filesystem>
@@ -5,7 +6,7 @@
 using namespace tg;
 namespace api = td::td_api;
 int main() {
-  char dir[] = "/private/tmp/tgairlock-bytes-XXXXXX";
+  char dir[] = TG_TMP "/tgk-bytes-XXXXXX";
   CHECK(mkdtemp(dir));
   auto test = pdf;
   test.bytes += std::string("\0raw", 4);

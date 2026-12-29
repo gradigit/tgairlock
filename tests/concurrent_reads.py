@@ -19,8 +19,8 @@ STATES = [("e","edited"),("v","updated") if NATIVE else ("d","deleted")]
 CHAT = "approved" if NATIVE else "c1"
 
 def worker(path):
-    binary="build/native/td_reader" if NATIVE else BINARY/"tgairlockd"
-    with child(BINARY/"tgairlock",path,*worker_pin(binary)) as client:
+    binary="build/native/td_reader" if NATIVE else BINARY/"tgkd"
+    with child(BINARY/"tgk-mcp",path,*worker_pin(binary)) as client:
         send(client,"initialize",dict(protocolVersion="2025-11-25",clientInfo={},capabilities={}))
         send(client,"notifications/initialized",{},None)
         read=reads(client,CHAT)
@@ -69,7 +69,7 @@ def exercise(count,log):
     misses=0
     with tempfile.TemporaryDirectory(dir="/tmp") as root, ExitStack() as stack:
         path=root+"/batch.sock"
-        command=("build/native/td_reader","--offline-replay") if NATIVE else (BINARY/"tgairlockd","--fixture-replay")
+        command=("build/native/td_reader","--offline-replay") if NATIVE else (BINARY/"tgkd","--fixture-replay")
         server=stack.enter_context(child(*command,path))
         assert server.stdout.readline()=="ready\n"
         def apply(op):

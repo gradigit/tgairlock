@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as root:
         run("list","--attach-simulation",path,key,ok=False)
         assert not any(e["visible"] for e in owner("list")["reader"])
         events("ab")
-        with child("build/release/tgairlock",path) as agent:
+        with child("build/release/tgk-mcp",path) as agent:
             send(agent,"initialize",dict(protocolVersion="2025-11-25",clientInfo={},capabilities={}))
             send(agent,"notifications/initialized",{},None)
             def chats():

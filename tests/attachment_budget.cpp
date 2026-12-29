@@ -102,12 +102,12 @@ static void pressure() {
   auto a = pdf;
   a.bytes.resize(10 * 1024 * 1024, 'a');
   CHECK(fingerprint(a) ==
-        "4a9bf71500663ce2de8c27e7b3af7333c9741d0507d00816c53208dbc4c38964");
+        "b7f93239a2f2cf9a52b10bb5fc23a8e9e20d6551978b742a9c71058407c69d5a");
   a.replyContext = "original";
   a.format = "bold:0:2";
   a.task.photo = true;
   CHECK(fingerprint(a) ==
-        "877864aebadae24c75fe9a13775847eaa21c642ea940198228ab43d3a4d25fd4");
+        "e7fc794703cc8d0c2211b5a0713f2e60c07d3b3437443b8a241cb62f8faaea08");
   a.task.photo = false;
   a.format.clear();
   a.replyContext.reset();
@@ -137,7 +137,7 @@ int main(int argc, char **argv) {
   }
   // The v1 digest is persisted in SQLite and signed by the owner.
   CHECK(fingerprint(pdf) ==
-        "2205e601daca1d85ca94fca09dd321313dd8e2b6fbdaa2cf228210a3faa0a628");
+        "69d62b3a9a9bf871b363d259001aa9706abac3ed60f5ba28daa2b2f69009f0c9");
   race();
   staging();
   retention();

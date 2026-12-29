@@ -14,7 +14,7 @@ for outcome in ("success", "failure", "crash", "stop", "cancel", "expiry", "time
                 server.stdin.write(command)
                 server.stdin.flush()
                 assert server.stdout.readline().strip()==expected
-            with child("build/release/tgairlock",path) as client:
+            with child("build/release/tgk-mcp",path) as client:
                 send(client,"initialize",{"protocolVersion":"2025-11-25","clientInfo":{},"capabilities":{}})
                 send(client,"notifications/initialized",{},None)
                 ref=dict(chat="c1",action_id="101")

@@ -71,7 +71,7 @@ def exercise(first, second):
             event("aub")
             rows = owner("list")["reader"]
             assert [r["clientUID"] for r in rows] == [first, second, first]
-            cli = ["build/release/tg", "--socket", endpoint, *pin, "chats"]
+            cli = ["build/release/tgk", "--socket", endpoint, *pin, "chats"]
             listing = subprocess.run(cli, capture_output=True, timeout=5)
             if me not in (first, second):
                 assert listing.returncode == 1 and not listing.stdout
@@ -79,7 +79,7 @@ def exercise(first, second):
             aliases = ["approved", "other"] if first == me else ["updates"]
             expected = [{"chat": name} for name in aliases]
             assert json.loads(listing.stdout) == {"chats": expected}
-            with child("build/release/tgairlock", endpoint, *pin) as agent:
+            with child("build/release/tgk-mcp", endpoint, *pin) as agent:
                 # The host's claimed identity has no authority.
                 send(
                     agent,

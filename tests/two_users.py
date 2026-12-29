@@ -1,4 +1,5 @@
 """Two separate unprivileged terminals, synthetic reader data only."""
+from platform_support import TMP
 import argparse
 from datetime import datetime
 import json
@@ -14,7 +15,7 @@ from e2e import call, child, send
 
 
 def worker(agent_uid, log):
-    with tempfile.TemporaryDirectory(dir="/private/tmp") as folder:
+    with tempfile.TemporaryDirectory(dir=TMP) as folder:
         root = Path(folder)
         os.chown(root, -1, os.getegid())
         root.chmod(0o710)
@@ -60,7 +61,7 @@ def agent(service_uid, endpoint, log):
     assert not os.access(root, os.W_OK)
     print("Directory listing, socket replacement rights and private file access denied", file=log)
     args = [str(endpoint), "--service-uid", str(service_uid)]
-    with child("build/release/tgairlock", *args) as client:
+    with child("build/release/tgk-mcp", *args) as client:
         init = dict(protocolVersion="2025-11-25", clientInfo={}, capabilities={})
         assert "result" in send(client, "initialize", init)
         send(client, "notifications/initialized", {}, None)
@@ -70,7 +71,7 @@ def agent(service_uid, endpoint, log):
         visible = call(client, "get_messages", chat="approved")["result"]["structuredContent"]
         assert visible["messages"] == [{"id": "17", "text": "거래소 check"}]
         assert "error" in call(client, "propose_action", chat="approved")
-    result = subprocess.run(["build/release/tg", "--socket", *args, "history", "approved"],
+    result = subprocess.run(["build/release/tgk", "--socket", *args, "history", "approved"],
                             capture_output=True, timeout=5, check=True)
     assert json.loads(result.stdout) == visible
     print("Distinct UIDs, pinned MCP and CLI reads, hidden chat and write denial passed", file=log)

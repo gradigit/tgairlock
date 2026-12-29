@@ -50,9 +50,9 @@ All 1,650,000 timed reads passed the response checks. The final two candidate ru
 Repeat from fish after the [prerequisites](../docs/operator-guide.md).
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 uv run --no-project --with ninja sh check.sh
 and uv run --no-project --with ninja sh native/build.sh
-and python3 tests/slow_reader.py build/native/td_reader build/release/tgairlock --native
+and python3 tests/slow_reader.py build/native/td_reader build/release/tgk-mcp --native
 and python3 tests/concurrent_reads.py --native
 ```

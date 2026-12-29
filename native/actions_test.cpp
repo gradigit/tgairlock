@@ -1,5 +1,6 @@
 // Phase C actions offline: policy, fingerprints, pre-send checks, the exact
 // TDLib requests and how Telegram's answers settle each action.
+#include "platform.hpp"
 #include "delivery.hpp"
 #include "projection.hpp"
 #include "fixtures.hpp"
@@ -376,7 +377,7 @@ void savedMessages() {
 
 int main() {
   savedMessages();
-  char dir[] = "/private/tmp/tgairlock-actions-XXXXXX";
+  char dir[] = TG_TMP "/tgk-actions-XXXXXX";
   CHECK(mkdtemp(dir));
   policy();
   preflight();

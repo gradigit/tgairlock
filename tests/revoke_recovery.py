@@ -67,7 +67,7 @@ def exercise(fault, slot):
             assert state["stopped"]
             modes = [entry["mode"] for entry in state["reader"]]
             assert modes == ["hidden"] * 3, modes
-            with child("build/release/tgairlock", path) as client:
+            with child("build/release/tgk-mcp", path) as client:
                 send(client, "initialize", dict(protocolVersion="2025-11-25",clientInfo={},capabilities={}))
                 send(client, "notifications/initialized", {}, None)
                 assert call(client,"list_chats")["result"]["structuredContent"]["chats"] == []
