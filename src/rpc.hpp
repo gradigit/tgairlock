@@ -268,6 +268,14 @@ int acceptClients(int fd, uid_t allowed = geteuid(), uid_t second = 0) {
       close(peer);
       continue;
     }
+    // A whole reply (up to the 1 MiB frame limit) must fit in the send
+    // buffer: the worker holds the delivery lock while sending and allows
+    // only 50 ms for a client to drain anything beyond it. With the default
+    // 8 KiB, any larger reply (tools/list, list_chats with many chats)
+    // depended on scheduling luck, and failed for a background launchd
+    // service. A stalled client still fills this and is dropped.
+    int buffer = int(ipc::limit) + 4096;
+    setsockopt(peer, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof buffer);
     ++clients;
     try {
       thread(serve, peer, uid).detach();

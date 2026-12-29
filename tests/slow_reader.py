@@ -64,13 +64,26 @@ def exercise():
                 print(f"Revocation with stalled reader {elapsed*1000:.1f} ms, "
                       f"including saturation {(end-flood)*1000:.1f} ms", flush=True)
                 assert end - flood < .5
-                # The worker must shed a blocked peer even after access is revoked.
-                stalled.settimeout(1)
+                # The worker must shed a blocked peer even after access is
+                # revoked: keep asking without reading. Replies queue until
+                # the per-client send buffer (1 MiB) is full, then the worker
+                # gives up on the peer instead of waiting for it.
+                stalled.setblocking(True)
+                stalled.settimeout(5)
+                shed = time.monotonic()
                 try:
-                    while stalled.recv(65536):
-                        pass
-                except ConnectionResetError:
+                    while time.monotonic() - shed < 20:
+                        stalled.sendall(request("tools/list", {}, 2) * 64)
+                except (BrokenPipeError, ConnectionResetError, TimeoutError):
                     pass
+                closed = False
+                try:
+                    while stalled.recv(1 << 20):
+                        pass
+                    closed = True
+                except ConnectionResetError:
+                    closed = True
+                assert closed, "the worker never dropped a client that does not read"
 
 
 exercise()
