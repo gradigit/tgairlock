@@ -148,7 +148,7 @@ int main(int, char **argv) {
   CHECK(threw);
   chmod(roster::path(dir).c_str(), 0600);
   CHECK(
-      !roster::decode("tgairlock-roster-v1\naccount 1\napp 1\nnext 0\nadmin 2\n"));
+      !roster::decode("tgk-roster-v1\naccount 1\napp 1\nnext 0\nadmin 2\n"));
   // Several chats in one change; any invalid group rejects the whole change.
   {
     auto b = r;

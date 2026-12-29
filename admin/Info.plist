@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>local.tgairlock.review</string>
-<key>CFBundleName</key><string>tgairlock Control Panel</string>
-<key>CFBundleDisplayName</key><string>tgairlock Control Panel</string>
+<key>CFBundleIdentifier</key><string>local.tgk.review</string>
+<key>CFBundleName</key><string>tgk Control Panel</string>
+<key>CFBundleDisplayName</key><string>tgk Control Panel</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleExecutable</key><string>Review</string>
 <key>CFBundlePackageType</key><string>APPL</string>

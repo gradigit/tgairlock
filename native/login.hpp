@@ -341,7 +341,7 @@ inline void directory(const std::string &path, const ScopeInput &config,
                       const std::string &legacy = {}) {
   bool created = privateDirectory(path);
   struct stat st{};
-  auto marker = path + "/.tgairlock-test-v1";
+  auto marker = path + "/.tgk-test-v1";
   std::string expected = std::string(production ? "prod/" : "") +
                          std::to_string(config.account) + "/" +
                          std::to_string(config.app);

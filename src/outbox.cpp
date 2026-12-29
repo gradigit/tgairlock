@@ -44,7 +44,7 @@ std::string domain(Scope s) {
 } // namespace
 std::string fingerprint(const Action &a) {
   auto &t = a.task;
-  std::string s = "tgairlock-action-v1/" + domain(t.scope) + "/" +
+  std::string s = "tgk-action-v1/" + domain(t.scope) + "/" +
                   std::to_string(t.id) + "/" + std::to_string(int(t.op)) + "/" +
                   std::to_string(t.target) + "/" + std::to_string(t.upload) +
                   "/";

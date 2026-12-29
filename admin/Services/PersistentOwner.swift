@@ -90,7 +90,7 @@ final class PersistentOwner {
         #endif
         let pub = key.publicKey.x963Representation.hexadecimal
         do {
-            let sig = try key.signature(for: Data("tgairlock.owner.rotate.v1\n\(pub)".utf8))
+            let sig = try key.signature(for: Data("tgk.owner.rotate.v1\n\(pub)".utf8))
             return (pub, sig.derRepresentation.hexadecimal)
         } catch { throw Failure.authentication }
     }
@@ -173,7 +173,7 @@ final class PersistentOwner {
         guard nonce.utf8.count == 64, nonce.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
             throw Failure.invalid
         }
-        let payload = Data("tgairlock.owner.v1\n\(nonce)\n\(command)".utf8)
+        let payload = Data("tgk.owner.v1\n\(nonce)\n\(command)".utf8)
         do { return try key.signature(for: payload).derRepresentation.hexadecimal }
         catch { throw Failure.authentication }
     }

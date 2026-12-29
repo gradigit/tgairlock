@@ -1,4 +1,4 @@
-"""Write the launchd plist and ~/.config/tgairlock/deploy.env for install_service.sh.
+"""Write the launchd plist and ~/.config/tgk/deploy.env for install_service.sh.
 
 Usage: service_files.py WORKER_USER SOCKET OWNER_PUB_FILE PLIST_OUT [AGENT_USER]
 
@@ -20,12 +20,12 @@ if client_uid in (0, worker_uid):
 owner_pub = Path(pub_file).read_text().strip()
 if not all(c in "0123456789abcdef" for c in owner_pub) or len(owner_pub) != 130:
     sys.exit("OWNER_KEY_PUB_FILE must contain the 130-character public key")
-label = "local.tgairlock.worker"
+label = "local.tgk.worker"
 plist = {
     "Label": label,
     "UserName": worker,
     "ProgramArguments": [
-        "/usr/local/libexec/tgairlock/td_pilot", "--prod-send-list", socket,
+        "/usr/local/libexec/tgk/td_pilot", "--prod-send-list", socket,
         "--client-uid", str(client_uid), "--owner-uid", str(owner_uid),
         "--owner-key", owner_pub,
     ],
@@ -33,19 +33,19 @@ plist = {
     # Restart after a crash; a clean exit (for example "log in again") stays down.
     "KeepAlive": {"SuccessfulExit": False},
     "ThrottleInterval": 30,
-    "StandardOutPath": "/Library/Logs/tgairlock-worker.log",
-    "StandardErrorPath": "/Library/Logs/tgairlock-worker.log",
+    "StandardOutPath": "/Library/Logs/tgk-worker.log",
+    "StandardErrorPath": "/Library/Logs/tgk-worker.log",
 }
 with open(out, "wb") as f:
     plistlib.dump(plist, f)
 
-config = Path.home() / ".config" / "tgairlock"
+config = Path.home() / ".config" / "tgk"
 config.mkdir(parents=True, exist_ok=True)
 config.chmod(0o700)
 env = config / "deploy.env"
 key = Path(pub_file).with_name("owner.key")
 fd = os.open(env, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as f:
-    f.write(f"TGAIRLOCK_SOCKET='{socket}'\nTGAIRLOCK_WORKER_UID='{worker_uid}'\nTGAIRLOCK_OWNER_KEY='{key}'\n"
-            f"TGAIRLOCK_AGENT_UID='{client_uid}'\n")
+    f.write(f"TGK_SOCKET='{socket}'\nTGK_WORKER_UID='{worker_uid}'\nTGK_OWNER_KEY='{key}'\n"
+            f"TGK_AGENT_UID='{client_uid}'\n")
 env.chmod(0o600)

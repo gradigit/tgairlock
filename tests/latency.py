@@ -11,7 +11,7 @@ def test(log,native,reader="build/native/td_reader"):
     binary=Path('build/release')
     with tempfile.TemporaryDirectory(dir="/tmp") as d:
         path=d+'/bench.sock'
-        command=(reader,"--offline-replay") if native else (binary/"tgairlockd","--fixture-replay")
+        command=(reader,"--offline-replay") if native else (binary/"tgkd","--fixture-replay")
         with child(*command,path) as server:
             assert server.stdout.readline()=='ready\n'
             if native:
@@ -21,7 +21,7 @@ def test(log,native,reader="build/native/td_reader"):
             server.stdin.write('b')
             server.stdin.flush()
             assert server.stdout.readline()=='applied\n'
-            with child(binary/'tgairlock',path,*worker_pin(command[0])) as client:
+            with child(binary/'tgk-mcp',path,*worker_pin(command[0])) as client:
                 init={"protocolVersion":"2025-11-25","clientInfo":{"name":"latency","version":"1"},"capabilities":{}}
                 assert 'result' in send(client,'initialize',init)
                 send(client,'notifications/initialized',{},None)

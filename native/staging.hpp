@@ -18,7 +18,7 @@ namespace tg {
 // TDLib has finished consuming the upload, including uncertain handoffs.
 class StagedFile {
 #ifdef __APPLE__
-  static constexpr auto attribute = "local.tgairlock.staging.v1";
+  static constexpr auto attribute = "local.tgk.staging.v1";
   static int setMarker(int fd, const void *v, size_t n) {
     return fsetxattr(fd, attribute, v, n, 0, XATTR_CREATE);
   }
@@ -27,7 +27,7 @@ class StagedFile {
   }
   static constexpr int noMarker = ENOATTR;
 #else
-  static constexpr auto attribute = "user.tgairlock.staging.v1";
+  static constexpr auto attribute = "user.tgk.staging.v1";
   static int setMarker(int fd, const void *v, size_t n) {
     return fsetxattr(fd, attribute, v, n, XATTR_CREATE);
   }

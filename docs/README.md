@@ -1,4 +1,4 @@
-# tgairlock documentation
+# tgk documentation
 
 To install with your account, start with the [setup guide](setup.md). To try it without Telegram credentials, use the [synthetic simulation](development.md#headless-cli-and-mcp) or the [operator walkthrough](operator-guide.md).
 

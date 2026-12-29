@@ -377,7 +377,7 @@ void savedMessages() {
 
 int main() {
   savedMessages();
-  char dir[] = TG_TMP "/tgairlock-actions-XXXXXX";
+  char dir[] = TG_TMP "/tgk-actions-XXXXXX";
   CHECK(mkdtemp(dir));
   policy();
   preflight();

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(tgairlock_native LANGUAGES C CXX)
+project(tgk_native LANGUAGES C CXX)
 add_subdirectory("${TD_SOURCE}" td EXCLUDE_FROM_ALL)
 if(NOT APPLE)
   # SHA-256 and owner signatures use OpenSSL on Linux.
@@ -103,4 +103,4 @@ target_include_directories(td_roster_test PRIVATE ../src ../tests)
 add_executable(td_login_test login_test.cpp)
 target_compile_features(td_login_test PRIVATE cxx_std_23)
 
-install(TARGETS td_reader td_pilot RUNTIME DESTINATION bin COMPONENT tgairlock)
+install(TARGETS td_reader td_pilot RUNTIME DESTINATION bin COMPONENT tgk)

@@ -1,11 +1,11 @@
-# Set up tgairlock on Linux
+# Set up tgk on Linux
 
-This guide installs tgairlock on a Linux machine with systemd: a desktop, a laptop or a server. The tools agents get (MCP and `tg`), the per-chat permissions and the approval rules are the same as on macOS ([setup guide](setup.md)). What differs is how you, the owner, prove that a change comes from you:
+This guide installs tgk on a Linux machine with systemd: a desktop, a laptop or a server. The tools agents get (MCP and `tgk`), the per-chat permissions and the approval rules are the same as on macOS ([setup guide](setup.md)). What differs is how you, the owner, prove that a change comes from you:
 
 | | macOS | Linux |
 |---|---|---|
 | Owner key | Secure Enclave key, Touch ID per signature | OpenSSH security key (FIDO2, for example a YubiKey), a touch per signature |
-| Owner interface | Control Panel app | `tgairlock-owner` in a terminal |
+| Owner interface | Control Panel app | `tgk-owner` in a terminal |
 | Worker identity | its user and its exact build (code signature) | its user only |
 | Service | launchd | systemd, hardened |
 
@@ -17,7 +17,7 @@ Every approval and settings change is signed by your owner key, and the worker a
 
 Linux has no other common way to prove a person is present. A TPM key only checks a PIN, which an agent on your account could capture. If you have no security key, you can install an ordinary SSH key as a *weak* owner key. Do that only if you sign on a different machine from the one your agents run on (see [Remote owner](#remote-owner)).
 
-One gap remains: a security key has no screen. An agent running as your user could alter what `tgairlock-owner` shows you, so you would approve something other than what you saw. The strongest setup is to run your agents as a [separate user](#3-install) (recommended) or to sign on another machine.
+One gap remains: a security key has no screen. An agent running as your user could alter what `tgk-owner` shows you, so you would approve something other than what you saw. The strongest setup is to run your agents as a [separate user](#3-install) (recommended) or to sign on another machine.
 
 ## What you need
 
@@ -32,8 +32,8 @@ Ubuntu or Debian:
 ```sh
 sudo apt install build-essential cmake ninja-build gperf zlib1g-dev libssl-dev \
   libsqlite3-dev libsimdjson-dev acl openssh-client python3 git
-git clone https://github.com/gradigit/tgairlock ~/tgairlock
-cd ~/tgairlock
+git clone https://github.com/gradigit/tgk ~/tgk
+cd ~/tgk
 sh check.sh && sh native/build.sh
 ```
 
@@ -44,8 +44,8 @@ Fedora: `sudo dnf install gcc-c++ cmake ninja-build gperf zlib-devel openssl-dev
 ## 2. Create your owner key
 
 ```sh
-mkdir -m 700 ~/.tgairlock-owner
-~/tgairlock/build/release/tgairlock-owner enroll ~/.tgairlock-owner/owner
+mkdir -m 700 ~/.tgk-owner
+~/tgk/build/release/tgk-owner enroll ~/.tgk-owner/owner
 ```
 
 Touch the key when it blinks. This creates `owner` (a handle that only works with your security key) and `owner.pub`. Add `--uv` to also require the key's PIN or fingerprint on every signature, or `--software` for a weak owner key without a security key.
@@ -56,28 +56,28 @@ With a separate user for your agents (recommended, a hard boundary between agent
 
 ```sh
 sudo useradd --create-home agent
-cd ~/tgairlock
-sudo script/linux/install.sh "$USER" ~/.tgairlock-owner/owner agent
+cd ~/tgk
+sudo script/linux/install.sh "$USER" ~/.tgk-owner/owner agent
 ```
 
-Or, with agents running as you: `sudo script/linux/install.sh "$USER" ~/.tgairlock-owner/owner`.
+Or, with agents running as you: `sudo script/linux/install.sh "$USER" ~/.tgk-owner/owner`.
 
 The script:
-- creates the system user `tgairlock`, which holds your Telegram session;
+- creates the system user `tgk`, which holds your Telegram session;
 - adds you (and `agent`) to its group, so you can reach its socket; the worker still checks which user each caller is;
-- installs root-owned binaries in `/usr/local/libexec/tgairlock`;
-- writes the systemd service `tgairlock` with your owner key pinned;
+- installs root-owned binaries in `/usr/local/libexec/tgk`;
+- writes the systemd service `tgk` with your owner key pinned;
 - raises `net.core.wmem_max`, so a whole reply always fits in a socket buffer;
-- saves your settings in `~/.config/tgairlock/owner.env`.
+- saves your settings in `~/.config/tgk/owner.env`.
 
 Log out and back in, so the new group applies.
 
 ## 4. First start: log in to Telegram
 
-The install script prints the exact command. It runs the worker once in your terminal as `tgairlock`:
+The install script prints the exact command. It runs the worker once in your terminal as `tgk`:
 
 ```sh
-sudo -u tgairlock /usr/local/libexec/tgairlock/td_pilot --prod-send-list /var/lib/tgairlock/worker.sock --client-uid AGENT_UID --owner-uid YOUR_UID --owner-key PIN
+sudo -u tgk /usr/local/libexec/tgk/td_pilot --prod-send-list /var/lib/tgk/worker.sock --client-uid AGENT_UID --owner-uid YOUR_UID --owner-key PIN
 ```
 
 It asks the same questions as on macOS ([step 4](setup.md#4-first-start-log-in-to-telegram)): your user ID, the first chat, the API ID, `LIVE SEND`, the API hash and database key, `yes` to saving them for unattended restarts, then your phone number, the login code and your two-step password. When it prints `Visible test scopes: 1`, press Control-C.
@@ -85,18 +85,18 @@ It asks the same questions as on macOS ([step 4](setup.md#4-first-start-log-in-t
 Then start the service:
 
 ```sh
-sudo systemctl enable --now tgairlock
+sudo systemctl enable --now tgk
 ```
 
 It starts at boot and restarts after a crash. The service is hardened: no access to home folders, no new privileges, a read-only system, a system call filter, and network only.
 
 ## 5. Choose chats and permissions
 
-`tgairlock-owner` is the Linux Control Panel. Load your settings once per shell:
+`tgk-owner` is the Linux Control Panel. Load your settings once per shell:
 
 ```sh
-set -a; . ~/.config/tgairlock/owner.env; set +a
-alias tgo=/usr/local/libexec/tgairlock/tgairlock-owner
+set -a; . ~/.config/tgk/owner.env; set +a
+alias tgo=/usr/local/libexec/tgk/tgk-owner
 ```
 
 Each command opens a signed session (one touch) and every change is signed again (one touch each).
@@ -112,7 +112,7 @@ Each command opens a signed session (one touch) and every change is signed again
 | What agents can change | `tgo do roster perm KEY LEVEL`, KEY one of `chats history sending autonomous edit delete forward schedule join groups`, LEVEL `0` off, `1` ask me, `2` allowed |
 | Autonomous ceiling | `tgo do roster ceiling 10` |
 | Stop sending / resume | `tgo do pilot stop`, `tgo do pilot resume` |
-| Replace the owner key | `tgo enroll ~/.tgairlock-owner/owner2`, then `tgo rotate ~/.tgairlock-owner/owner2` (add `--uv` if enrolled with `--uv`) |
+| Replace the owner key | `tgo enroll ~/.tgk-owner/owner2`, then `tgo rotate ~/.tgk-owner/owner2` (add `--uv` if enrolled with `--uv`) |
 
 Text from Telegram and from agents is shown with hidden, control and direction-changing characters escaped as `\u{...}`, so a message cannot look different from what will be sent, and cannot send escape sequences to your terminal.
 
@@ -121,33 +121,33 @@ Text from Telegram and from agents is shown with hidden, control and direction-c
 As the agent user (or as yourself without one):
 
 ```sh
-claude mcp add --scope user tgairlock -- /usr/local/libexec/tgairlock/tgairlock /var/lib/tgairlock/worker.sock --service-uid $(id -u tgairlock)
-mkdir -p ~/.claude/skills && cp -R ~/tgairlock/.agents/skills/tgairlock ~/.claude/skills/
+claude mcp add --scope user tgk -- /usr/local/libexec/tgk/tgk-mcp /var/lib/tgk/worker.sock --service-uid $(id -u tgk)
+mkdir -p ~/.claude/skills && cp -R ~/tgk/.agents/skills/tgk ~/.claude/skills/
 ```
 
-Codex: `codex mcp add tgairlock -- /usr/local/libexec/tgairlock/tgairlock /var/lib/tgairlock/worker.sock --service-uid $(id -u tgairlock)`. Every tool is also on the command line:
+Codex: `codex mcp add tgk -- /usr/local/libexec/tgk/tgk-mcp /var/lib/tgk/worker.sock --service-uid $(id -u tgk)`. Every tool is also on the command line:
 
 ```sh
-/usr/local/libexec/tgairlock/tg --socket /var/lib/tgairlock/worker.sock --service-uid $(id -u tgairlock) chats
+/usr/local/libexec/tgk/tgk --socket /var/lib/tgk/worker.sock --service-uid $(id -u tgk) chats
 ```
 
-The `--worker-cdhash` option is refused on Linux: Linux cannot pin a build of another process, so clients check only that the socket belongs to the `tgairlock` user.
+The `--worker-cdhash` option is refused on Linux: Linux cannot pin a build of another process, so clients check only that the socket belongs to the `tgk` user.
 
 ## Remote owner
 
 The worker only checks signatures, so you can sign anywhere. On a headless server, keep the security key on your laptop and forward your SSH agent:
 
 ```sh
-ssh-add ~/.tgairlock-owner/owner   # on your laptop: load the key into your agent
+ssh-add ~/.tgk-owner/owner   # on your laptop: load the key into your agent
 ssh -A you@server
 ```
 
-Then point `TGAIRLOCK_OWNER_KEY` on the server at the public key file (`owner.pub`); `ssh-keygen` signs through the forwarded agent and the touch happens on your laptop. A weak owner key is reasonable only in this setup, with the key on the other machine.
+Then point `TGK_OWNER_KEY` on the server at the public key file (`owner.pub`); `ssh-keygen` signs through the forwarded agent and the touch happens on your laptop. A weak owner key is reasonable only in this setup, with the key on the other machine.
 
 ## Update
 
 ```sh
-cd ~/tgairlock
+cd ~/tgk
 git pull && sh native/build.sh && script/linux/deploy.sh
 ```
 
@@ -155,22 +155,22 @@ Read what changed (`git log -p`) before deploying: the worker holds your Telegra
 
 ## Troubleshooting
 
-- **Log:** `journalctl -u tgairlock -f`. **Running?** `systemctl status tgairlock`.
-- **"Test login requires a foreground terminal" and the service failed:** it was started before the first login. Do step 4, then `sudo systemctl restart tgairlock`. It does not retry on its own, since a restart cannot log in.
-- **"Telegram needs an interactive login":** `sudo systemctl stop tgairlock`, run the step 4 command again (it keeps your chats and saved secrets), Control-C, `sudo systemctl start tgairlock`.
-- **"Socket send buffer is ... bytes" in the log:** `net.core.wmem_max` is too low; `sudo sysctl -p /etc/sysctl.d/90-tgairlock.conf`.
-- **`tgairlock-owner` cannot reach the worker:** log out and in after install (group membership), and check the service is running.
-- **Emergency stop:** `sudo systemctl stop tgairlock`.
+- **Log:** `journalctl -u tgk -f`. **Running?** `systemctl status tgk`.
+- **"Test login requires a foreground terminal" and the service failed:** it was started before the first login. Do step 4, then `sudo systemctl restart tgk`. It does not retry on its own, since a restart cannot log in.
+- **"Telegram needs an interactive login":** `sudo systemctl stop tgk`, run the step 4 command again (it keeps your chats and saved secrets), Control-C, `sudo systemctl start tgk`.
+- **"Socket send buffer is ... bytes" in the log:** `net.core.wmem_max` is too low; `sudo sysctl -p /etc/sysctl.d/90-tgk.conf`.
+- **`tgk-owner` cannot reach the worker:** log out and in after install (group membership), and check the service is running.
+- **Emergency stop:** `sudo systemctl stop tgk`.
 
 ## Uninstall
 
 ```sh
-sudo systemctl disable --now tgairlock
-sudo rm /etc/systemd/system/tgairlock.service /etc/sysctl.d/90-tgairlock.conf
-sudo rm -r /usr/local/libexec/tgairlock /var/lib/tgairlock
-sudo userdel tgairlock
-rm -r ~/.tgairlock-owner ~/.config/tgairlock
-claude mcp remove --scope user tgairlock
+sudo systemctl disable --now tgk
+sudo rm /etc/systemd/system/tgk.service /etc/sysctl.d/90-tgk.conf
+sudo rm -r /usr/local/libexec/tgk /var/lib/tgk
+sudo userdel tgk
+rm -r ~/.tgk-owner ~/.config/tgk
+claude mcp remove --scope user tgk
 ```
 
 Then terminate the session in Telegram (Settings > Devices).

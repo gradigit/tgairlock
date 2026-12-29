@@ -6,7 +6,7 @@
 using namespace tg;
 namespace api = td::td_api;
 int main() {
-  char dir[] = TG_TMP "/tgairlock-bytes-XXXXXX";
+  char dir[] = TG_TMP "/tgk-bytes-XXXXXX";
   CHECK(mkdtemp(dir));
   auto test = pdf;
   test.bytes += std::string("\0raw", 4);

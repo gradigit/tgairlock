@@ -18,7 +18,7 @@ Both runs passed response checks across 150,000 timed calls each. The four-clien
 Reproduce from a built checkout using fish.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 uv run --no-project --with ninja sh check.sh
 python3 tests/concurrent_reads.py
 ```
@@ -64,7 +64,7 @@ The baseline was already faster than the earlier same-day run. These are sequent
 The history projection now keeps the upsert and row-count statements per connection and clears their bindings between operations. The [direct benchmark](../tests/history_latency.cpp) runs 10,000 edit cycles per trial on 20 records. Each cycle removes a body, restores the edited text and reads the complete page. It verifies both the expected text and absence of its predecessor. The measured interval excludes assertion checks on the returned page. Compile from the repo root in fish with Xcode Command Line Tools installed.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 mkdir -p build/release
 and clang++ -std=c++23 -O3 -DNDEBUG -Isrc -Itests tests/history_latency.cpp src/history.cpp src/policy.cpp -lsqlite3 -o build/release/history_latency
 and build/release/history_latency

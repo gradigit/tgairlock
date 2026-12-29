@@ -12,7 +12,7 @@ from pathlib import Path
 
 tool = sys.argv[1]
 provider = "/usr/local/lib/sk-dummy.so"
-NS = "tgairlock-owner"
+NS = "tgk-owner"
 
 
 def run(*args, **kw):
@@ -35,7 +35,7 @@ def verify(key, msgfile, sig):
 with tempfile.TemporaryDirectory() as root:
     d = Path(root)
     msg = d / "msg"
-    msg.write_bytes(b"tgairlock.owner.v1\n" + b"a" * 64 + b"\nroster perm chats 2")
+    msg.write_bytes(b"tgk.owner.v1\n" + b"a" * 64 + b"\nroster perm chats 2")
     other = d / "other"
     other.write_bytes(msg.read_bytes() + b"x")
     env = dict(os.environ, SSH_SK_PROVIDER=provider)

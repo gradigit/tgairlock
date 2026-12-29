@@ -74,7 +74,7 @@ int main(int argc, char **argv) {
     CHECK(reference.expired() &&
           box.inspect(support, large.task.id, 302).state == expired);
   }
-  char folder[] = TG_TMP "/tgairlock-outbox-XXXXXX";
+  char folder[] = TG_TMP "/tgk-outbox-XXXXXX";
   CHECK(mkdtemp(folder));
   std::string base = std::string(folder) + "/actions";
   int calls = 0;

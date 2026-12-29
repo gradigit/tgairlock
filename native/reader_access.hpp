@@ -38,7 +38,7 @@ public:
   ReaderAccess(const std::string &directory, const std::string &owner,
                int64_t account, int64_t app, uid_t first, uid_t second,
                const std::vector<login::ChatInput> &entries)
-      : path(directory + "/.tgairlock-test-v1"), mask(entries.size(), '0') {
+      : path(directory + "/.tgk-test-v1"), mask(entries.size(), '0') {
     login::requireValid(!owner.empty() && !entries.empty() &&
                         entries.size() <= 16);
     binding = owner + "/" + std::to_string(account) + "/" +

@@ -14,7 +14,7 @@ import AppKit
     }
 
     private static func captureReview() async throws {
-        guard let window = NSApp.windows.first(where: { $0.title == "tgairlock Control Panel" }),
+        guard let window = NSApp.windows.first(where: { $0.title == "tgk Control Panel" }),
               let view = window.contentView else { throw CocoaError(.fileReadUnknown) }
         let directory = Bundle.main.bundleURL.deletingLastPathComponent()
         let initial = window.frame

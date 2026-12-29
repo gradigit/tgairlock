@@ -2,7 +2,7 @@
 // Owner signatures on Linux: OpenSSH signatures ("sshsig", see OpenSSH
 // PROTOCOL.sshsig and PROTOCOL.u2f), verified in-process with OpenSSL.
 //
-// The owner signs with `ssh-keygen -Y sign -n tgairlock-owner`, normally with
+// The owner signs with `ssh-keygen -Y sign -n tgk-owner`, normally with
 // a FIDO2 security key (sk-ecdsa or sk-ed25519): the key itself requires a
 // physical touch, so an agent running as the owner's user cannot sign. The
 // worker rejects any security-key signature without the user-presence flag.
@@ -27,7 +27,7 @@
 #include <string_view>
 #include <utility>
 namespace owner {
-inline constexpr std::string_view sshNamespace = "tgairlock-owner";
+inline constexpr std::string_view sshNamespace = "tgk-owner";
 // Hex digits allowed for a signature on the wire.
 inline constexpr size_t signatureHexLimit = 4096;
 
@@ -201,7 +201,7 @@ struct Key {
     need(security ? !weak : weak && !userVerified);
   }
   // `blob` is the full sshsig blob; true only for a valid signature of
-  // `message` by this key under the tgairlock namespace.
+  // `message` by this key under the tgk namespace.
   bool verify(std::string_view sshsig, std::string_view message) const {
     Reader r{sshsig};
     need(r.raw(6) == "SSHSIG" && r.u32() == 1);
@@ -254,11 +254,11 @@ inline std::string payload(std::string_view nonce, std::string_view command) {
       command.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz -_") !=
           command.npos)
     throw std::runtime_error("Invalid owner request");
-  return "tgairlock.owner.v1\n" + std::string(nonce) + "\n" +
+  return "tgk.owner.v1\n" + std::string(nonce) + "\n" +
          std::string(command);
 }
 inline std::string rotationPayload(std::string_view pub) {
-  return "tgairlock.owner.rotate.v1\n" + std::string(pub);
+  return "tgk.owner.rotate.v1\n" + std::string(pub);
 }
 inline bool verifyWith(std::string_view key, std::string_view message,
                        std::string_view signature) {

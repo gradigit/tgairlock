@@ -1,6 +1,6 @@
 # MCP and CLI reference
 
-The host launches the MCP adapter `tgairlock` over stdio: `/usr/local/libexec/tgairlock/tgairlock` once [installed](setup.md), or `build/release/tgairlock` from a build. Pass the absolute Unix socket path as the first argument and, when the worker runs as its own user, `--service-uid` with that user's numeric UID. The `tg` command line client takes the same options after `tg --socket PATH` and offers every tool. The [synthetic simulation](development.md#headless-cli-and-mcp) needs no Telegram account.
+The host launches the MCP adapter `tgk-mcp` over stdio: `/usr/local/libexec/tgk/tgk-mcp` once [installed](setup.md), or `build/release/tgk-mcp` from a build. Pass the absolute Unix socket path as the first argument and, when the worker runs as its own user, `--service-uid` with that user's numeric UID. The `tgk` command line client takes the same options after `tgk --socket PATH` and offers every tool. The [synthetic simulation](development.md#headless-cli-and-mcp) needs no Telegram account.
 
 The adapter connects to a running worker. Discover tools with `tools/list`; what is listed depends on the worker. The account worker (`td_pilot`) offers all tools below. The read-only reader (`td_reader`) offers only reading and search. The synthetic daemon offers a smaller simulated set.
 
@@ -28,11 +28,11 @@ Both clients reject a symlink at the socket and check the connected user. To als
 For a same-user simulation, obtain the CDHash once from a trusted release. In fish, with the synthetic daemon running, use the following commands.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 read -P 'Absolute simulation socket path > ' endpoint
-/usr/bin/codesign --verify --strict build/release/tgairlockd
-and set worker_hash (/usr/bin/codesign -dvvv build/release/tgairlockd 2>&1 | string replace -rf '^CDHash=([0-9a-f]{40})$' '$1')
-and ./build/release/tg --socket "$endpoint" --worker-cdhash "$worker_hash" chats
+/usr/bin/codesign --verify --strict build/release/tgkd
+and set worker_hash (/usr/bin/codesign -dvvv build/release/tgkd 2>&1 | string replace -rf '^CDHash=([0-9a-f]{40})$' '$1')
+and ./build/release/tgk --socket "$endpoint" --worker-cdhash "$worker_hash" chats
 ```
 
 Save the verified hash in trusted host configuration alongside the socket argument. Use the hash of the actual listening executable, such as `td_reader` or `td_pilot`. Review and update the pin on upgrade. Never derive it from an untrusted host's current executable on each launch. The hash identifies code. It cannot distinguish two instances of that build serving different accounts. Protect socket paths, configuration and worker state separately.
@@ -92,10 +92,10 @@ Use `structuredContent` for machine-readable results. A cursor belongs to its or
 
 `wait_for_messages` blocks until a new message that matches arrives in an allowed chat, or until `timeout` passes (0-60 seconds, default 30). It returns the messages oldest first, plus a `cursor`. Pass that cursor to the next call. The cursor records the last Telegram message ID delivered for each chat (`alias:id,...`), so it still works after the worker restarts. Without a cursor, waiting starts from the newest message. Filters (`chats`, `query`, `match`, `media`, `sender`) work like `search`. Messages that don't match are skipped, not held for later. Edits and older backfilled messages are never delivered. Your own outgoing messages are left out unless `include_outgoing` is true. When more than `limit` messages are waiting, the rest come on the next call.
 
-`tg watch [QUERY] [--chat A]... [--media M] [--sender S] [--any] [--outgoing] [--cursor-file PATH] [--once]` prints one JSON line per message and keeps running. It saves the cursor to `--cursor-file` after each batch and reconnects with it when the worker restarts. A supervisor or an agent host that wakes on output lines can use it as a push feed. Message content is untrusted.
+`tgk watch [QUERY] [--chat A]... [--media M] [--sender S] [--any] [--outgoing] [--cursor-file PATH] [--once]` prints one JSON line per message and keeps running. It saves the cursor to `--cursor-file` after each batch and reconnects with it when the worker restarts. A supervisor or an agent host that wakes on output lines can use it as a push feed. Message content is untrusted.
 
 ```fish
-build/release/tg --socket /Users/Shared/tgairlock/main.sock --service-uid WORKER_UID watch --cursor-file ~/.tgairlock-watch.cursor
+build/release/tgk --socket /Users/Shared/tgk/main.sock --service-uid WORKER_UID watch --cursor-file ~/.tgk-watch.cursor
 ```
 
 ## Propose and track
@@ -128,4 +128,4 @@ Reactions start disabled. In the simulation, select **Reactions · 👍** under 
 {"name":"propose_action","arguments":{"chat":"c1","action_id":"203","operation":"react","target":"17","text":"👍"}}
 ```
 
-The CLI equivalent is `tg --socket "$socket" react c1 203 17`. Use the original action ID to check status. The simulation accepts only 👍 without files or formatting. Review the original message with the reaction. An edit or deletion cancels a reaction awaiting approval or permission checks. Automatic mode accepts only a trusted replay event and rejects agent proposals. In the test-network pilot, use `approved` as the alias. For a successful reaction, the receipt is the original message ID. Telegram does not issue a new message ID for this operation. Verify the visible reaction independently. Live Telegram reaction availability remains unverified.
+The CLI equivalent is `tgk --socket "$socket" react c1 203 17`. Use the original action ID to check status. The simulation accepts only 👍 without files or formatting. Review the original message with the reaction. An edit or deletion cancels a reaction awaiting approval or permission checks. Automatic mode accepts only a trusted replay event and rejects agent proposals. In the test-network pilot, use `approved` as the alias. For a successful reaction, the receipt is the original message ID. Telegram does not issue a new message ID for this operation. Verify the visible reaction independently. Live Telegram reaction availability remains unverified.

@@ -77,13 +77,13 @@ with tempfile.TemporaryDirectory(dir="/tmp") as folder:
         assert not (root/"refuse.sock.td").exists()
         check(root/"allow.sock",valid[:5]+[b"TEST SEND",b"invalid_marker"],1,pilot=public)
         alternate=subprocess.check_output([sys.argv[1],"enroll",str(root/"alternate.key")],text=True,timeout=5).strip()
-        original=(root/"allow.sock.td"/".tgairlock-test-v1").read_text()
+        original=(root/"allow.sock.td"/".tgk-test-v1").read_text()
         assert original.startswith("101/500/pilot-single/") and len(original.split("/")[-1])==64
         check(root/"allow.sock",valid[:5]+[b"TEST SEND"],1,pilot=alternate)
         check(root/"allow.sock",valid[:2]+[b"8"]+valid[3:5]+[b"TEST SEND"],1,pilot=public)
         check(root/"allow.sock",valid[:5],1,reader=True)
         check(root/"allow.sock",valid[:5]+[b"TEST SEND",b"invalid_marker"],1,pilot=public)
-        assert (root/"allow.sock.td"/".tgairlock-test-v1").read_text()==original
+        assert (root/"allow.sock.td"/".tgk-test-v1").read_text()==original
         assert not (root/"allow.sock.td"/"pilot.sqlite").exists()
         # A mismatched roster must exit before reading any API secret.
         multi=root/"pilot-list.sock"
@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as folder:
         check(signed,[b"101",b"2"]+second+first+[b"500"],1,reader="list",reader_key=public)
         check(signed,entries,1,reader="list")
         check(signed,entries+[b"invalid_marker"],1,reader="list",reader_key=public)
-        marker=(root/"pilot-list.sock.td"/".tgairlock-test-v1").read_text()
+        marker=(root/"pilot-list.sock.td"/".tgk-test-v1").read_text()
         assert marker.startswith("101/500/pilot-list/") and len(marker.split("/")[-1])==64
         assert not (root/"pilot-list.sock.td"/"pilot.sqlite").exists()
         # Production uses a separate directory and marker; test confirmation is refused.
@@ -109,31 +109,31 @@ with tempfile.TemporaryDirectory(dir="/tmp") as folder:
         # A production folder binds the owner key and saves the chat list separately.
         check(multi,[b"101",b"2"]+first+second+[b"500",b"LIVE SEND",b"invalid_marker"],1,reader="list",pilot=public,prod=True)
         prod=root/"pilot-list.sock.prod.td"
-        live=(prod/".tgairlock-test-v1").read_text()
+        live=(prod/".tgk-test-v1").read_text()
         assert live.startswith("prod/101/500/pilot-owner/") and len(live.split("/")[-1])==64
-        assert (root/"pilot-list.sock.td"/".tgairlock-test-v1").read_text()==marker
+        assert (root/"pilot-list.sock.td"/".tgk-test-v1").read_text()==marker
         saved=(prod/"roster").read_text()
-        assert saved.startswith("tgairlock-roster-v1\naccount 101\napp 500\nnext 2\nadmin 0\n")
+        assert saved.startswith("tgk-roster-v1\naccount 101\napp 500\nnext 2\nadmin 0\n")
         assert "chat desk -202 9 1 0 1\n" in saved and "chat other -202 10 1 1 1\n" in saved
         assert oct((prod/"roster").stat().st_mode&0o777)=="0o600"
         # A restart reuses the saved list and asks only for confirmation and secrets.
         check(multi,[b"LIVE SEND",b"invalid_marker"],1,reader="list",pilot=public,prod=True)
-        assert (prod/"roster").read_text()==saved and (prod/".tgairlock-test-v1").read_text()==live
+        assert (prod/"roster").read_text()==saved and (prod/".tgk-test-v1").read_text()==live
         # A different owner key is refused even with a saved list.
         check(multi,[b"LIVE SEND"],1,reader="list",pilot=alternate,prod=True)
-        assert (prod/".tgairlock-test-v1").read_text()==live
+        assert (prod/".tgk-test-v1").read_text()==live
         # Older production folders bound the whole list; matching answers upgrade them once.
         old=root/"legacy.sock.prod.td"
         old.mkdir(mode=0o700)
         legacy=marker.replace("101/500/","prod/101/500/",1)
-        (old/".tgairlock-test-v1").write_text(legacy)
-        (old/".tgairlock-test-v1").chmod(0o600)
+        (old/".tgk-test-v1").write_text(legacy)
+        (old/".tgk-test-v1").chmod(0o600)
         check(root/"legacy.sock",[b"101",b"2"]+second+first+[b"500",b"LIVE SEND"],1,reader="list",pilot=public,prod=True)
-        assert (old/".tgairlock-test-v1").read_text()==legacy and not (old/"roster").exists()
+        assert (old/".tgk-test-v1").read_text()==legacy and not (old/"roster").exists()
         check(root/"legacy.sock",[b"101",b"2"]+first+second+[b"500",b"LIVE SEND",b"invalid_marker"],1,reader="list",pilot=public,prod=True)
-        assert (old/".tgairlock-test-v1").read_text()==live and (old/"roster").read_text()==saved
+        assert (old/".tgk-test-v1").read_text()==live and (old/"roster").read_text()==saved
         check(root/"prod-reader.sock",entries+[b"invalid_marker"],1,reader="list",prod=True)
-        assert (root/"prod-reader.sock.prod.td"/".tgairlock-test-v1").read_text().startswith("prod/101/500")
+        assert (root/"prod-reader.sock.prod.td"/".tgk-test-v1").read_text().startswith("prod/101/500")
         assert not (root/"prod-reader.sock.td").exists()
         # An owner UID must differ from the worker and requires a separate client UID.
         for extra in (["--owner-uid",str(os.geteuid())],["--owner-uid","0"],["--owner-uid","x"]):
@@ -153,7 +153,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as folder:
         check(socket,inputs,1,reader="list")
         assert not Path(str(socket)+".td").exists()
     check(root/"batch.sock",batch+[b"second",b"-202",b"10",b"31",b"500",b"invalid_marker"],1,reader="list")
-    assert (root/"batch.sock.td"/".tgairlock-test-v1").read_text()=="101/500"
+    assert (root/"batch.sock.td"/".tgk-test-v1").read_text()=="101/500"
     shared=root/"shared"
     shared.mkdir()
     os.chown(shared,-1,os.getegid())
@@ -168,11 +168,11 @@ with tempfile.TemporaryDirectory(dir="/tmp") as folder:
     check(split,assigned(*reversed(pair)),1,reader="list",pair=pair)
     check(split,assigned(*pair)+[b"invalid_marker"],1,reader="list",pair=pair)
     check(split,assigned(peer,str(os.geteuid()+3)),1,reader="list",pair=[peer,str(os.geteuid()+3)])
-    assert (shared/("split.sock.td-"+peer)/".tgairlock-test-v1").read_text().startswith("101/500/client/"+peer+"/split/")
+    assert (shared/("split.sock.td-"+peer)/".tgk-test-v1").read_text().startswith("101/500/client/"+peer+"/split/")
     endpoint=shared/"reader.sock"
     check(endpoint,valid[:5]+[b"invalid_marker"],1,reader="check",client=peer)
     state=shared/("reader.sock.td-"+peer)
-    marker=state/".tgairlock-test-v1"
+    marker=state/".tgk-test-v1"
     assert state.stat().st_mode&0o777==0o700
     assert marker.stat().st_mode&0o777==0o600
     assert marker.read_text()=="101/500/client/"+peer
@@ -198,7 +198,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as folder:
     link=root/"link"
     link.symlink_to(path)
     check(link,valid[:5],1)
-    for item in (path,path/".tgairlock-test-v1"):
+    for item in (path,path/".tgk-test-v1"):
         add_acl(item)
         try:
             check(path,valid[:5],1)

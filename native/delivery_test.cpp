@@ -224,7 +224,7 @@ int main(int argc, char **argv, char **env) {
   validateAccountDelivery();
   validateCollector();
   validatePreflight();
-  char root[] = TG_TMP "/tgairlock-delivery-XXXXXX";
+  char root[] = TG_TMP "/tgk-delivery-XXXXXX";
   CHECK(mkdtemp(root));
   namespace fs = std::filesystem;
   char *args[] = {argv[0], root, nullptr};

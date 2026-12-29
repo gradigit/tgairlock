@@ -111,7 +111,7 @@ inline const char *validate(const Roster &r) {
 }
 inline std::string encode(const Roster &r) {
   std::ostringstream s;
-  s << "tgairlock-roster-v1\n"
+  s << "tgk-roster-v1\n"
     << "account " << r.account << "\napp " << r.app << "\nnext " << r.next
     << "\nadmin 0\n";
   for (auto &e : r.entries)
@@ -137,7 +137,7 @@ inline std::optional<Roster> decode(const std::string &text) {
   std::string word;
   Roster r;
   int admin = -1;
-  if (!std::getline(s, word) || word != "tgairlock-roster-v1")
+  if (!std::getline(s, word) || word != "tgk-roster-v1")
     return std::nullopt;
   if (!(s >> word) || word != "account" || !(s >> r.account) || !(s >> word) ||
       word != "app" || !(s >> r.app) || !(s >> word) || word != "next" ||
@@ -418,7 +418,7 @@ inline std::optional<Secrets> loadSecrets(const std::string &directory) {
   std::istringstream s(text);
   std::string magic, word;
   Secrets out;
-  if (!ok || !std::getline(s, magic) || magic != "tgairlock-secrets-v1" ||
+  if (!ok || !std::getline(s, magic) || magic != "tgk-secrets-v1" ||
       !(s >> word) || word != "hash" || !(s >> out.hash) || !(s >> word) ||
       word != "key" || !(s >> out.key) || !hexOf(out.hash, 32) ||
       !hexOf(out.key, 64))
@@ -429,7 +429,7 @@ inline std::optional<Secrets> loadSecrets(const std::string &directory) {
 inline void saveSecrets(const std::string &directory, const Secrets &v) {
   if (!hexOf(v.hash, 32) || !hexOf(v.key, 64))
     throw std::runtime_error("invalid secrets");
-  auto text = "tgairlock-secrets-v1\nhash " + v.hash + "\nkey " + v.key + "\n";
+  auto text = "tgk-secrets-v1\nhash " + v.hash + "\nkey " + v.key + "\n";
   auto tmp = secretsPath(directory) + ".tmp";
   unlink(tmp.c_str());
   int fd = open(tmp.c_str(),

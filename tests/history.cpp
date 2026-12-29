@@ -80,7 +80,7 @@ static void rankedSearch() {
 // remember how far back the load reached and delete their files on revoke.
 static Id savedNow = 10000;
 static void savedStore() {
-  char folder[] = "/tmp/tgairlock-history-XXXXXX";
+  char folder[] = "/tmp/tgk-history-XXXXXX";
   CHECK(mkdtemp(folder));
   // SQLite refuses symbolic links in the path (/tmp is one on macOS).
   char real[PATH_MAX];

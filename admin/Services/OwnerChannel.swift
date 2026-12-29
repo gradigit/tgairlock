@@ -50,13 +50,13 @@ actor OwnerChannel {
             }
             return arguments[i+1]
         }
-        let folder = URL(fileURLWithPath: "/private/tmp/tgairlock-" + UUID().uuidString)
+        let folder = URL(fileURLWithPath: "/private/tmp/tgk-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
                                                  attributes: [.posixPermissions: 0o700])
         directory = folder
         let path = folder.appendingPathComponent("review.sock").path
         guard let binary = Bundle.main.executableURL else { throw CocoaError(.fileNoSuchFile) }
-        worker.executableURL = binary.deletingLastPathComponent().appendingPathComponent("tgairlockd")
+        worker.executableURL = binary.deletingLastPathComponent().appendingPathComponent("tgkd")
         worker.arguments = ["--owner-simulation", path]
         worker.standardInput = input
         worker.standardOutput = output

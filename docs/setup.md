@@ -1,14 +1,14 @@
-# Set up tgairlock with your Telegram account
+# Set up tgk with your Telegram account
 
-This guide installs tgairlock on an Apple Silicon Mac, connects it to your Telegram account and to your agents, and covers updating, troubleshooting and uninstalling. All commands are for the fish shell; in zsh or bash replace `(command)` with `$(command)` and `; and` with `&&`.
+This guide installs tgk on an Apple Silicon Mac, connects it to your Telegram account and to your agents, and covers updating, troubleshooting and uninstalling. All commands are for the fish shell; in zsh or bash replace `(command)` with `$(command)` and `; and` with `&&`.
 
-Read the [limits in the README](../README.md#limits-read-before-using) first. In short: tgairlock controls the path agents are given to Telegram, but an agent running as your macOS user can still read whatever your user can.
+Read the [limits in the README](../README.md#limits-read-before-using) first. In short: tgk controls the path agents are given to Telegram, but an agent running as your macOS user can still read whatever your user can.
 
 ## What you need
 
 - An Apple Silicon Mac with macOS 14 or later, Xcode Command Line Tools (`xcode-select --install`) and [Homebrew](https://brew.sh).
 - Your Telegram account's numeric user ID. Telegram Desktop shows it in your profile after Settings > Advanced > Experimental settings > Show Peer IDs.
-- An API ID and API hash from [my.telegram.org](https://my.telegram.org) > API development tools. Telegram's terms do not allow "Telegram" in the app title; use something like "tgairlock (personal)".
+- An API ID and API hash from [my.telegram.org](https://my.telegram.org) > API development tools. Telegram's terms do not allow "Telegram" in the app title; use something like "tgk (personal)".
 - The ID of one chat agents may read to begin with. Groups are negative and supergroups start with `-100` (for example `-1001234567890`); Telegram Web shows the ID after `#` in the address bar. This first chat can never be removed later, so pick one you will keep.
 - A new database key that encrypts Telegram's local database. Generate it once and keep it in your password manager: `openssl rand -hex 32`.
 
@@ -16,8 +16,8 @@ Read the [limits in the README](../README.md#limits-read-before-using) first. In
 
 ```fish
 brew install cmake simdjson uv openssl@3 gperf
-git clone https://github.com/gradigit/tgairlock ~/Projects/tgairlock
-cd ~/Projects/tgairlock
+git clone https://github.com/gradigit/tgk ~/Projects/tgk
+cd ~/Projects/tgk
 uv run --no-project --with ninja sh check.sh
 and uv run --no-project --with ninja sh native/build.sh
 and ./script/build_and_run.sh --build-only
@@ -30,12 +30,12 @@ and ./script/build_and_run.sh --build-only
 The worker owns your Telegram session. It runs as its own macOS user, `tgworker`, so agents never hold your login. `sysadminctl` asks for a password for `tgworker`; you never need it again, but keep it.
 
 ```fish
-cd ~/Projects/tgairlock
-sudo sysadminctl -addUser tgworker -fullName "tgairlock worker" -password -
-sudo mkdir -m 0710 /Users/Shared/tgairlock
-and sudo chown tgworker:staff /Users/Shared/tgairlock
-sudo install -d -o root -g wheel -m 755 /usr/local/libexec/tgairlock
-and sudo install -o root -g wheel -m 755 build/native/td_pilot build/release/tgairlock build/release/tg /usr/local/libexec/tgairlock/
+cd ~/Projects/tgk
+sudo sysadminctl -addUser tgworker -fullName "tgk worker" -password -
+sudo mkdir -m 0710 /Users/Shared/tgk
+and sudo chown tgworker:staff /Users/Shared/tgk
+sudo install -d -o root -g wheel -m 755 /usr/local/libexec/tgk
+and sudo install -o root -g wheel -m 755 build/native/td_pilot build/release/tgk-mcp build/release/tgk /usr/local/libexec/tgk/
 ```
 
 The socket folder must stay exactly as created: owned by `tgworker`, group `staff`, mode `0710`. The worker refuses to start otherwise.
@@ -45,9 +45,9 @@ The socket folder must stay exactly as created: owned by `tgworker`, group `staf
 Every approval and every settings change is signed with this key. It lives in your Mac's Secure Enclave and only signs after Touch ID with an enrolled fingerprint.
 
 ```fish
-cd ~/Projects/tgairlock
-mkdir -m 700 ~/.tgairlock-owner
-and ./build/release/tg-enroll ~/.tgairlock-owner/owner.key > ~/.tgairlock-owner/owner.pub
+cd ~/Projects/tgk
+mkdir -m 700 ~/.tgk-owner
+and ./build/release/tg-enroll ~/.tgk-owner/owner.key > ~/.tgk-owner/owner.pub
 ```
 
 ## 4. First start: log in to Telegram
@@ -62,7 +62,7 @@ Run the worker once in a terminal. It asks, in order:
 6. your phone number, the login code Telegram sends you, and your two-step verification password if you have one.
 
 ```fish
-sudo -u tgworker /usr/local/libexec/tgairlock/td_pilot --prod-send-list /Users/Shared/tgairlock/main.sock --client-uid (id -u) --owner-uid (id -u) --owner-key (cat ~/.tgairlock-owner/owner.pub)
+sudo -u tgworker /usr/local/libexec/tgk/td_pilot --prod-send-list /Users/Shared/tgk/main.sock --client-uid (id -u) --owner-uid (id -u) --owner-key (cat ~/.tgk-owner/owner.pub)
 ```
 
 When it prints `Visible test scopes: 1`, press Control-C. A wrong answer, code or password can be retried; if a configuration answer was wrong, stop and start again.
@@ -70,15 +70,15 @@ When it prints `Visible test scopes: 1`, press Control-C. A wrong answer, code o
 ## 5. Install the service and open the control panel
 
 ```fish
-cd ~/Projects/tgairlock
-./script/install_service.sh tgworker /Users/Shared/tgairlock/main.sock ~/.tgairlock-owner/owner.pub
+cd ~/Projects/tgk
+./script/install_service.sh tgworker /Users/Shared/tgk/main.sock ~/.tgk-owner/owner.pub
 and ./script/deploy.sh
 ```
 
-The worker now runs as the launchd service `local.tgairlock.worker`, starts at boot and restarts after a crash. `deploy.sh` waits until it is ready and opens the control panel. Open it again later with:
+The worker now runs as the launchd service `local.tgk.worker`, starts at boot and restarts after a crash. `deploy.sh` waits until it is ready and opens the control panel. Open it again later with:
 
 ```fish
-cd ~/Projects/tgairlock; and ./script/open_review.sh /Users/Shared/tgairlock/main.sock ~/.tgairlock-owner/owner.key (id -u tgworker)
+cd ~/Projects/tgk; and ./script/open_review.sh /Users/Shared/tgk/main.sock ~/.tgk-owner/owner.key (id -u tgworker)
 ```
 
 ## 6. Choose chats and permissions
@@ -97,21 +97,21 @@ In the control panel:
 Claude Code:
 
 ```fish
-claude mcp add --scope user tgairlock -- /usr/local/libexec/tgairlock/tgairlock /Users/Shared/tgairlock/main.sock --service-uid (id -u tgworker)
+claude mcp add --scope user tgk -- /usr/local/libexec/tgk/tgk-mcp /Users/Shared/tgk/main.sock --service-uid (id -u tgworker)
 mkdir -p ~/.claude/skills
-and cp -R ~/Projects/tgairlock/.agents/skills/tgairlock ~/.claude/skills/
+and cp -R ~/Projects/tgk/.agents/skills/tgk ~/.claude/skills/
 ```
 
 Codex:
 
 ```fish
-codex mcp add tgairlock -- /usr/local/libexec/tgairlock/tgairlock /Users/Shared/tgairlock/main.sock --service-uid (id -u tgworker)
+codex mcp add tgk -- /usr/local/libexec/tgk/tgk-mcp /Users/Shared/tgk/main.sock --service-uid (id -u tgworker)
 ```
 
 The skill teaches agents the tools, search strategy and sending rules; for Codex, use it from a checkout of this repository (`.agents/skills`). Every tool is also on the command line:
 
 ```fish
-/usr/local/libexec/tgairlock/tg --socket /Users/Shared/tgairlock/main.sock --service-uid (id -u tgworker) chats
+/usr/local/libexec/tgk/tgk --socket /Users/Shared/tgk/main.sock --service-uid (id -u tgworker) chats
 ```
 
 See the [MCP and CLI reference](mcp.md) for all tools.
@@ -119,7 +119,7 @@ See the [MCP and CLI reference](mcp.md) for all tools.
 ## Update
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 git pull
 and uv run --no-project --with ninja sh native/build.sh
 and ./script/build_and_run.sh --build-only
@@ -130,9 +130,9 @@ and ./script/deploy.sh
 
 ## Troubleshooting
 
-- **Worker log:** `tail -50 /Library/Logs/tgairlock-worker.log`.
-- **Is it running?** `launchctl print system/local.tgairlock.worker | grep -m1 'state ='`.
-- **Agents see no chats:** check with the `tg ... chats` command above. Right after a start, chats appear one by one while history loads.
+- **Worker log:** `tail -50 /Library/Logs/tgk-worker.log`.
+- **Is it running?** `launchctl print system/local.tgk.worker | grep -m1 'state ='`.
+- **Agents see no chats:** check with the `tgk ... chats` command above. Right after a start, chats appear one by one while history loads.
 - **"Telegram needs an interactive login"** in the log: the session was logged out (for example terminated from another device). Run `./script/stop.sh`, then the step 4 command again: it keeps your chats and saved secrets and asks only for your phone, the login code and your password. Press Control-C when it is ready, then `./script/stop.sh start`.
 - **The control panel says Disconnected:** click Reconnect. After a chat list change the worker restarts and the panel reconnects by itself.
 - **Emergency stop without the control panel:** `./script/stop.sh` unloads the service (needs your password); `./script/stop.sh start` starts it again.
@@ -142,13 +142,13 @@ and ./script/deploy.sh
 Stop and remove the service, the worker's data (your Telegram session, saved history and secrets), the worker user and your owner key, then terminate the session in Telegram (Settings > Devices).
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 ./script/stop.sh
-sudo rm /Library/LaunchDaemons/local.tgairlock.worker.plist
-sudo rm -r /usr/local/libexec/tgairlock /Users/Shared/tgairlock
+sudo rm /Library/LaunchDaemons/local.tgk.worker.plist
+sudo rm -r /usr/local/libexec/tgk /Users/Shared/tgk
 sudo sysadminctl -deleteUser tgworker
-rm -r ~/.tgairlock-owner ~/.config/tgairlock
-claude mcp remove --scope user tgairlock
+rm -r ~/.tgk-owner ~/.config/tgk
+claude mcp remove --scope user tgk
 ```
 
 ## More

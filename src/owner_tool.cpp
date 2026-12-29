@@ -1,11 +1,11 @@
-// tgairlock-owner: the owner's terminal tool on Linux (the macOS Control Panel
+// tgk-owner: the owner's terminal tool on Linux (the macOS Control Panel
 // equivalent). It talks to the worker's owner socket (SOCKET.owner) with the
 // same protocol as admin/Services/PersistentOwner.swift and signs every change
 // with `ssh-keygen -Y sign`, normally using a FIDO2 security key, so each
 // change needs a physical touch.
 //
 // Usage:
-//   tgairlock-owner [--socket S] [--key K] [--service-uid U] COMMAND
+//   tgk-owner [--socket S] [--key K] [--service-uid U] COMMAND
 //     status                 chats, pending actions and agent requests
 //     review                 go through pending actions and requests
 //     approve ID | reject ID pending action in the selected chat
@@ -18,15 +18,15 @@
 //                            do roster addas MODE ALIAS CHAT_ID TOPIC DAYS
 //     rotate NEW_KEY [--uv]  replace the owner key (proof by the new key);
 //                            --uv if it was enrolled with --uv
-//   tgairlock-owner enroll KEY [--uv | --software]   create a key, print pin
-//   tgairlock-owner pin KEY.pub [--uv]               print the pin of a key
-// Defaults: --socket and --key from TGAIRLOCK_SOCKET and TGAIRLOCK_OWNER_KEY,
-// --service-uid from TGAIRLOCK_WORKER_UID or the tgairlock user.
+//   tgk-owner enroll KEY [--uv | --software]   create a key, print pin
+//   tgk-owner pin KEY.pub [--uv]               print the pin of a key
+// Defaults: --socket and --key from TGK_SOCKET and TGK_OWNER_KEY,
+// --service-uid from TGK_WORKER_UID or the tgk user.
 //
 // Test fixture interface (same as tests/persistent.swift):
-//   tgairlock-owner COMMAND [--then COMMAND] --attach-pilot SOCKET KEY [UID]
-//   tgairlock-owner enroll KEY        (software key in fixture builds)
-//   tgairlock-owner rotate-proof KEY
+//   tgk-owner COMMAND [--then COMMAND] --attach-pilot SOCKET KEY [UID]
+//   tgk-owner enroll KEY        (software key in fixture builds)
+//   tgk-owner rotate-proof KEY
 #include "digest.hpp"
 #include "worker_peer.hpp"
 #include "owner_key.hpp"
@@ -213,7 +213,7 @@ public:
     struct stat st{};
     bool own = base && *base == '/' && !lstat(base, &st) && S_ISDIR(st.st_mode) &&
                st.st_uid == geteuid() && (st.st_mode & 077) == 0;
-    string t = string(own ? base : "/tmp") + "/tgairlock-owner-XXXXXX";
+    string t = string(own ? base : "/tmp") + "/tgk-owner-XXXXXX";
     need(mkdtemp(t.data()) != nullptr, "cannot create a private folder");
     path = t;
   }
@@ -620,7 +620,7 @@ int enroll(const string &path, const string &option) {
                                        : "security";
 #endif
   checkKeyFile(path, true);
-  vector<string> args{sshKeygen(), "-q", "-f", path, "-C", "tgairlock owner"};
+  vector<string> args{sshKeygen(), "-q", "-f", path, "-C", "tgk owner"};
   if (kind == "software") {
     args.insert(args.end(), {"-t", "ed25519"});
 #ifdef TG_OWNER_FIXTURE
@@ -643,14 +643,14 @@ pair<string, string> rotationProof(const string &key, bool userVerified) {
   return {pub, signMessage(key, owner::rotationPayload(pub))};
 }
 // The worker's UID is the only identity Linux can check, so take it from
-// the installed settings or the `tgairlock` account, never from the socket.
+// the installed settings or the `tgk` account, never from the socket.
 uid_t workerUid() {
-  if (auto v = getenv("TGAIRLOCK_WORKER_UID"))
+  if (auto v = getenv("TGK_WORKER_UID"))
     if (auto uid = ipc::parseUid(v))
       return *uid;
-  if (auto pw = getpwnam("tgairlock"))
+  if (auto pw = getpwnam("tgk"))
     return pw->pw_uid;
-  throw Failure("no worker user: set TGAIRLOCK_WORKER_UID or --service-uid");
+  throw Failure("no worker user: set TGK_WORKER_UID or --service-uid");
 }
 int fixture(vector<string> &w) {
   // COMMAND [--then COMMAND] --attach-pilot SOCKET KEY [UID]
@@ -697,12 +697,12 @@ int main(int argc, char **argv) try {
   signal(SIGPIPE, SIG_IGN);
   vector<string> w(argv + 1, argv + argc);
   if (w.empty()) {
-    cerr << "Usage: tgairlock-owner [--socket S] [--key K] [--service-uid U] "
+    cerr << "Usage: tgk-owner [--socket S] [--key K] [--service-uid U] "
             "status|review|approve ID|reject ID|request approve|reject "
             "ID|mode ALIAS MODE [N]|telegram-chats|do WORDS|json WORDS|rotate "
             "NEW_KEY\n"
-            "       tgairlock-owner enroll KEY [--uv|--software]\n"
-            "       tgairlock-owner pin KEY.pub [--uv]\n";
+            "       tgk-owner enroll KEY [--uv|--software]\n"
+            "       tgk-owner pin KEY.pub [--uv]\n";
     return 2;
   }
   if (w[0] == "enroll" && (w.size() == 2 || w.size() == 3))
@@ -720,8 +720,8 @@ int main(int argc, char **argv) try {
     if (a.starts_with("--attach-"))
       return fixture(w);
 
-  string socketPath = getenv("TGAIRLOCK_SOCKET") ? getenv("TGAIRLOCK_SOCKET") : "";
-  string key = getenv("TGAIRLOCK_OWNER_KEY") ? getenv("TGAIRLOCK_OWNER_KEY") : "";
+  string socketPath = getenv("TGK_SOCKET") ? getenv("TGK_SOCKET") : "";
+  string key = getenv("TGK_OWNER_KEY") ? getenv("TGK_OWNER_KEY") : "";
   optional<uid_t> service;
   while (w.size() >= 2 && w[0].starts_with("--")) {
     if (w[0] == "--socket")
@@ -736,7 +736,7 @@ int main(int argc, char **argv) try {
     w.erase(w.begin(), w.begin() + 2);
   }
   need(!socketPath.empty() && !key.empty() && !w.empty(),
-       "set --socket and --key (or TGAIRLOCK_SOCKET and TGAIRLOCK_OWNER_KEY)");
+       "set --socket and --key (or TGK_SOCKET and TGK_OWNER_KEY)");
   uid_t worker = service ? *service : workerUid();
   // A worker running as you could be any process of yours.
   need(service || worker != geteuid(),
@@ -839,8 +839,8 @@ int main(int argc, char **argv) try {
     printStatus(reply);
     if (accepted(reply))
       cout << "Owner key replaced. Use " << w[1]
-           << " from now on: set TGAIRLOCK_OWNER_KEY in "
-              "~/.config/tgairlock/owner.env.\n";
+           << " from now on: set TGK_OWNER_KEY in "
+              "~/.config/tgk/owner.env.\n";
     return accepted(reply) ? 0 : 1;
   }
   if (cmd == "request" && w.size() == 3 && w[1] == "approve") {
@@ -861,6 +861,6 @@ int main(int argc, char **argv) try {
   cerr << "Unknown command\n";
   return 2;
 } catch (const exception &e) {
-  cerr << "tgairlock-owner: " << tg::reviewText(e.what()) << "\n";
+  cerr << "tgk-owner: " << tg::reviewText(e.what()) << "\n";
   return 1;
 }

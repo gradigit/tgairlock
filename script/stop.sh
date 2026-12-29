@@ -5,7 +5,7 @@
 #   ./script/stop.sh          stop now
 #   ./script/stop.sh start    start it again
 set -eu
-label=local.tgairlock.worker
+label=local.tgk.worker
 plist=/Library/LaunchDaemons/$label.plist
 case "${1:-stop}" in
   stop)

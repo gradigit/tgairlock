@@ -24,10 +24,10 @@ def exercise(root, previous, log):
     failed = root / "failed"
     result = subprocess.run(["sh", Path("script/stage.sh").resolve(), failed],
                             cwd=incomplete, capture_output=True, timeout=30)
-    assert result.returncode and (failed / "payload/bin/tgairlock").is_file()
+    assert result.returncode and (failed / "payload/bin/tgk").is_file()
     assert not os.path.lexists(failed / "bin")
     current = release / "bin"
-    expected = {"tg", "tg-owner", "tgairlockd", "tgairlock", "td_reader", "td_pilot"}
+    expected = {"tgk", "tgk-sim-owner", "tgkd", "tgk-mcp", "td_reader", "td_pilot"}
     assert {p.name for p in current.iterdir()} == expected
     assert os.readlink(current) == "payload/bin"
     for item in [release, release/"payload", release/"payload/bin", *current.iterdir()]:
@@ -41,8 +41,8 @@ def exercise(root, previous, log):
     signer = root / "signer"
     pins = root / "WorkerPins.swift"
     with pins.open("x") as output:
-        subprocess.run([sys.executable, "script/worker_pins.py", previous / "tgairlockd",
-                        current / "tgairlockd"], stdout=output, check=True, timeout=15)
+        subprocess.run([sys.executable, "script/worker_pins.py", previous / "tgkd",
+                        current / "tgkd"], stdout=output, check=True, timeout=15)
     subprocess.run(["swiftc", "-swift-version", "6", "-parse-as-library",
                     "-D", "TG_OWNER_FIXTURE", "admin/Models/Proposal.swift",
                     "admin/Services/OwnerChannel.swift", "admin/Services/PersistentOwner.swift",
@@ -63,7 +63,7 @@ def exercise(root, previous, log):
         send(agent, "notifications/initialized", {}, None)
 
     def worker(folder):
-        return child(folder / "tgairlockd", "--persistent-simulation", path, public)
+        return child(folder / "tgkd", "--persistent-simulation", path, public)
 
     def propose(agent, number):
         reply = call(agent, "propose_action", chat="c1", operation="send",
@@ -72,7 +72,7 @@ def exercise(root, previous, log):
 
     with worker(previous) as server:
         assert server.stdout.readline() == "ready\n"
-        with child(previous / "tgairlock", path) as agent:
+        with child(previous / "tgk-mcp", path) as agent:
             connect(agent)
             assert propose(agent, 71) == "instruction"
             row = owner("list")["items"][0]
@@ -83,7 +83,7 @@ def exercise(root, previous, log):
             server.wait(timeout=5)
     with worker(current) as server:
         assert server.stdout.readline() == "ready\n"
-        with child(current / "tgairlock", path) as agent:
+        with child(current / "tgk-mcp", path) as agent:
             connect(agent)
             assert propose(agent, 71) == "sent"
             assert propose(agent, 72) == "expired"
@@ -97,10 +97,10 @@ def exercise(root, previous, log):
             assert server.stdout.readline() == "ready\n"
             status = owner("list")
             assert status["stopped"] and status["policies"][0]["modes"] == [0]*5
-            with child(folder / "tgairlock", path) as agent:
+            with child(folder / "tgk-mcp", path) as agent:
                 connect(agent)
                 assert call(agent, "get_messages", chat="c1")["result"]["isError"]
-            listing = subprocess.check_output([folder / "tg", "--socket", path, "chats"], timeout=5)
+            listing = subprocess.check_output([folder / "tgk", "--socket", path, "chats"], timeout=5)
             assert json.loads(listing) == {"chats": []}
     print("Rollback and re-upgrade retained stop and revocation in MCP and CLI", file=log)
     for name, mode in (("td_reader", "--offline-replay"), ("td_pilot", "--offline-send")):
@@ -116,10 +116,10 @@ def exercise(root, previous, log):
                 assert server.stdout.readline() == "applied\n"
             pin = worker_pin(current / name)
             wrong = worker_pin(current / ("td_reader" if extra else "td_pilot"))
-            cli = [current / "tg", "--socket", endpoint]
+            cli = [current / "tgk", "--socket", endpoint]
             denied = subprocess.run([*cli, *wrong, "chats"], capture_output=True, timeout=5)
             assert denied.returncode == 1 and not denied.stdout
-            with child(current / "tgairlock", endpoint, *pin) as agent:
+            with child(current / "tgk-mcp", endpoint, *pin) as agent:
                 connect(agent)
                 chats = call(agent, "list_chats")["result"]["structuredContent"]["chats"]
                 assert len(chats) == 1

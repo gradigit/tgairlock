@@ -7,7 +7,7 @@ To install with your own account, follow the [setup guide](setup.md). This guide
 Install Xcode Command Line Tools if absent with `xcode-select --install`. With Homebrew available, run these commands in fish.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 brew install cmake simdjson uv
 uv run --no-project --with ninja sh check.sh
 ```
@@ -19,9 +19,9 @@ The script prints a directory under `build/runs`. Check its `check.log` for Debu
 Run the following in fish on the build Mac. Use a trusted checkout and a new private destination for every build. The native build currently assumes Apple Silicon Homebrew under `/opt/homebrew`. Keep sessions, sockets and keys outside the release directory.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 brew install cmake simdjson uv openssl@3 gperf
-set release (mktemp -d "$HOME/tgairlock-build.XXXXXXXX")/release
+set release (mktemp -d "$HOME/tgk-build.XXXXXXXX")/release
 uv run --no-project --with ninja sh check.sh
 and uv run --no-project --with ninja sh native/build.sh
 and sh script/stage.sh "$release"
@@ -35,7 +35,7 @@ The script checks local code signatures and rejects direct dependencies outside 
 To exercise an upgrade after building a new candidate, retain the previous trusted release path in `$release`. Run in fish from the checkout.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 python3 tests/upgrade.py "$release/bin"
 ```
 
@@ -60,11 +60,11 @@ The worker records an unbound listener before the first bind. That record permit
 3. Copy the socket path displayed in the app. In a second fish terminal, enter the following commands. Paste the path when prompted.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 read -P 'Review socket path > ' sock
-./build/release/tg --socket "$sock" chats
-printf '%s' 'Review draft' | ./build/release/tg --socket "$sock" propose c1 201 --format 'bold:0:6'
-./build/release/tg --socket "$sock" status c1 201
+./build/release/tgk --socket "$sock" chats
+printf '%s' 'Review draft' | ./build/release/tgk --socket "$sock" propose c1 201 --format 'bold:0:6'
+./build/release/tgk --socket "$sock" status c1 201
 ```
 
 Expect only `c1` and an action awaiting instruction. Select the request in the app. Verify the recipient, topic, text and format. Choose **Reject** for the first exercise. Repeat the status command and expect `cancelled`. Use a new action ID each time you change a proposal.
@@ -109,7 +109,7 @@ The app build compiles a separate enrollment tool. The commands below create a n
 In the first fish terminal, run the following once per new simulation.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 ./script/build_and_run.sh --verify
 or exit 1
 set demo (mktemp -d /private/tmp/tg-review.XXXXXXXX)
@@ -117,16 +117,16 @@ or exit 1
 ./build/release/tg-enroll "$demo/owner.key" > "$demo/owner.pub"
 or exit 1
 echo "$demo"
-./build/release/tgairlockd --persistent-simulation "$demo/service.sock" (cat "$demo/owner.pub")
+./build/release/tgkd --persistent-simulation "$demo/service.sock" (cat "$demo/owner.pub")
 ```
 
 In a second fish terminal, paste the printed directory at the prompt. The MCP host should use the service socket. The app connects to the separate owner endpoint automatically.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 read -P 'Simulation directory > ' demo
 ./script/build_and_run.sh --attach-simulation "$demo/service.sock" "$demo/owner.key"
-./build/release/tg --socket "$demo/service.sock" chats
+./build/release/tgk --socket "$demo/service.sock" chats
 ```
 
 Close the settings window and run the last command again. The daemon should remain reachable. Reopen Settings with the same attach command. To stop the daemon, press Control-C in the first terminal. Restart using the same directory and public key to retain policies and emergency stop. Pending approvals expire at restart. After a disconnect, use **Reconnect** and check the action status before issuing another decision. There is no system installation or automatic launch at boot in this walkthrough.
@@ -152,10 +152,10 @@ Use only a dedicated Telegram test account and a non-confidential test chat. Thi
 With the build prerequisites above, run in a foreground fish terminal.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 brew install openssl@3 gperf
 uv run --no-project --with ninja sh native/build.sh
-and set -l testdir (mktemp -d "$HOME/tgairlock-test.XXXXXX")
+and set -l testdir (mktemp -d "$HOME/tgk-test.XXXXXX")
 and echo "$testdir"
 and build/native/td_reader --test-dc-check "$testdir/reader.sock"
 ```
@@ -175,8 +175,8 @@ Allow the process to exit before restarting. The first signal wakes a separate w
 Use a dedicated test account with non-confidential fixtures. After the [native build](#test-network-text-permissions), start the reader in a foreground fish terminal.
 
 ```fish
-cd ~/Projects/tgairlock
-set -l testdir (mktemp -d "$HOME/tgairlock-test.XXXXXX")
+cd ~/Projects/tgk
+set -l testdir (mktemp -d "$HOME/tgk-test.XXXXXX")
 and echo "$testdir"
 and build/native/td_reader --test-dc-list "$testdir/reader.sock"
 ```
@@ -202,7 +202,7 @@ The [offline test](../tests/split_reader.py) permits the worker UID in either po
 Use the [multiple test chats](#multiple-test-chats) setup with the optional owner endpoint. Only use non-confidential test data. The following fish commands run offline QA, then enroll a new hardware-backed owner key and launch a fresh test reader. The Mac must support Secure Enclave. The software-key QA build is separate.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 brew install cmake simdjson uv openssl@3 gperf
 and uv run --no-project --with ninja sh native/build.sh
 and ./script/build_and_run.sh --verify-reader
@@ -215,7 +215,7 @@ and ./build/native/td_reader --test-dc-list "$reader/service.sock" --owner-key (
 Complete the hidden prompts as above. Wait for the reader to report visible scopes. In a second fish terminal under the worker account, paste the printed directory when prompted.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 read -P 'Reader directory > ' reader
 ./script/build_and_run.sh --attach-reader "$reader/service.sock" "$reader/owner.key"
 ```
@@ -257,7 +257,7 @@ Keep the original private key accessible only to the owner. If it is temporarily
 Run the offline checks first. These use a disposable software key, a synthetic feed and typed Telegram responses. They do not log in. Use fish with Xcode Command Line Tools and Homebrew installed.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 brew install cmake simdjson uv openssl@3 gperf
 and uv run --no-project --with ninja sh check.sh
 and uv run --no-project --with ninja sh native/build.sh
@@ -273,7 +273,7 @@ If startup fails, keep agents disconnected and preserve the entire directory. Ch
 In a foreground terminal, create one private directory for the pilot. Keep the directory, socket path, owner key and database key stable across restarts. Never create a fresh directory to retry an uncertain action.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 set pilotdir (mktemp -d "$HOME/tg-pilot.XXXXXXXX")
 and ./build/release/tg-enroll "$pilotdir/owner.key" > "$pilotdir/owner.pub"
 and echo "$pilotdir"
@@ -285,7 +285,7 @@ For [multiple destinations](#multi-chat-pilot), substitute `--test-dc-send-list`
 Enter the expected test account ID, signed chat ID, topic, retention days and application ID. Verify the destination before typing `TEST SEND` at the hidden prompt. Follow the [login instructions](development.md#native-account-reader). Wait for one visible scope. In another terminal on the worker account, enter the printed directory and open the owner window.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 read -P 'Pilot directory > ' pilotdir
 ./script/build_and_run.sh --attach-pilot "$pilotdir/service.sock" "$pilotdir/owner.key"
 ```
@@ -293,12 +293,12 @@ read -P 'Pilot directory > ' pilotdir
 The owner window must say **Telegram test network**. Verify account, chat and topic against the test plan. To exercise cancellation, use a fresh numeric action ID and reject the draft. The following example proposes a synthetic message. No CLI command can approve it.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 read -P 'Pilot directory > ' pilotdir
 set sock "$pilotdir/service.sock"
-./build/release/tg --socket "$sock" chats
-and printf '%s' 'QA sample' | ./build/release/tg --socket "$sock" propose approved 501
-./build/release/tg --socket "$sock" status approved 501
+./build/release/tgk --socket "$sock" chats
+and printf '%s' 'QA sample' | ./build/release/tgk --socket "$sock" propose approved 501
+./build/release/tgk --socket "$sock" status approved 501
 ```
 
 ### Multi-chat pilot
@@ -315,7 +315,7 @@ Use the chosen alias wherever the single-chat examples say `approved`. Keep the 
 
 If **Revoke all** loses its connection, treat the outcome as unknown. Keep agents disconnected. Preserve the entire state directory, including SQLite journals. Fix the storage problem and restart the same pilot build with the same socket, roster and keys. Do not create a new directory or edit database versions.
 
-After the first database commits the global decision, the worker must finish hiding every destination before serving chat data again. If storage still fails, the worker exits. A failure before that first commit can leave the previous permissions in place. Check the owner window for **Sending stopped** and every destination marked hidden. If either is missing, issue **Revoke all** again and verify before reconnecting any agent. Verify that `tg chats` returns no entries. Restore individual reads only through the signed owner control.
+After the first database commits the global decision, the worker must finish hiding every destination before serving chat data again. If storage still fails, the worker exits. A failure before that first commit can leave the previous permissions in place. Check the owner window for **Sending stopped** and every destination marked hidden. If either is missing, issue **Revoke all** again and verify before reconnecting any agent. Verify that `tgk chats` returns no entries. Restore individual reads only through the signed owner control.
 
 ### Review recent action history
 
@@ -361,11 +361,11 @@ For a reply exercise, select a message ID from `history approved`. Append `--rep
 For a document exercise, use the same session and a small synthetic file with no private data or metadata. Use an unused action ID. To test a photo, substitute `--photo` and use a supported image with a different action ID.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 read -P 'Synthetic document path > ' sample
 shasum -a 256 "$sample"
-and printf '%s' 'QA sample' | ./build/release/tg --socket "$sock" propose approved 503 --file "$sample"
-./build/release/tg --socket "$sock" status approved 503
+and printf '%s' 'QA sample' | ./build/release/tgk --socket "$sock" propose approved 503 --file "$sample"
+./build/release/tgk --socket "$sock" status approved 503
 ```
 
 If a pilot attachment fails after approval, inspect the worker’s private upload directory. The root and temporary folder must remain worker-owned with mode `0700`. The file must remain worker-owned with mode `0400` and a single link. None may have an extended ACL. The worker checks these conditions before writing and compares the staged bytes with the approved copy before handing off to TDLib. Keep agents out of the worker account because TDLib opens the path asynchronously. Review unexpected changes before making another proposal.
@@ -377,11 +377,11 @@ Protect `pilot.sqlite.uploads` alongside the database. The worker holds a read-o
 For a reaction exercise, use the same fish session and choose a visible test message. Use a fresh action ID if 502 has already been used.
 
 ```fish
-cd ~/Projects/tgairlock
-./build/release/tg --socket "$sock" history approved
+cd ~/Projects/tgk
+./build/release/tgk --socket "$sock" history approved
 read -P 'Visible test message ID > ' target
-./build/release/tg --socket "$sock" react approved 502 "$target"
-./build/release/tg --socket "$sock" status approved 502
+./build/release/tgk --socket "$sock" react approved 502 "$target"
+./build/release/tgk --socket "$sock" status approved 502
 ```
 
 Verify the original and the 👍 in Swift. **Authorize reaction** and **Confirm test-network reaction** are separate decisions. The worker checks the per-message reaction list and rejects Premium-only choices, tags and targets where Telegram reports an existing choice by this account. No paid reaction request is supported. Check the target on the other device after an authorized test. An accepted reaction returns the target ID.
@@ -394,9 +394,9 @@ For an authorized delivery test, choose a new ID. Review the exact text, select 
 
 `td_reader --prod-list` and `td_pilot --prod-send-list` behave like the multi-chat test modes but connect to Telegram's main network. A dedicated account is the safest choice. If you connect your personal account, read the limits in the [README](../README.md#limits-read-before-using) first. State lives in `SOCKET.prod.td` (or `SOCKET.prod.td-CLIENT_UID`) with a `prod/` marker, so a test session can never be reopened as production or the reverse. The pilot requires typing `LIVE SEND`, and the Swift owner window shows **Telegram main network · real account**. Verify that heading before every decision.
 
-Run the worker as a separate macOS user and connect agents from your own account with `--client-uid` (see [Two-user reader drill](#two-user-reader-drill)). Obtain an API ID and hash at my.telegram.org. Each prompt explains its format with an example. Configuration answers are shown as you type and accept commas, so a group ID copied as `1,234,567,890` must still get the `-100` prefix (`-1001234567890`); a positive ID asks for confirmation that it is a direct chat. Secrets stay hidden. A rejected answer, wrong login code or wrong two-factor password is asked again up to three times. To review from your own desktop, install your build of `td_pilot` root-owned (for example in `/usr/local/libexec/tgairlock`) so its code hash matches the pins in your Swift app, and start it as the worker with `--owner-uid YOUR_UID` immediately before `--owner-key`. Then open the prebuilt window with `./script/open_review.sh SOCKET OWNER_KEY WORKER_UID`, which does not build. `./script/build_and_run.sh --build-only` refreshes the prebuilt copy in `build/app/current`; install the matching `td_pilot` from the same build so the pins agree. This relies on the Secure Enclave owner key requiring user presence for every signature: an agent running as your user can reach the owner socket but cannot sign without Touch ID or your password. It can still try to trick you into approving, so read the full review before authenticating.
+Run the worker as a separate macOS user and connect agents from your own account with `--client-uid` (see [Two-user reader drill](#two-user-reader-drill)). Obtain an API ID and hash at my.telegram.org. Each prompt explains its format with an example. Configuration answers are shown as you type and accept commas, so a group ID copied as `1,234,567,890` must still get the `-100` prefix (`-1001234567890`); a positive ID asks for confirmation that it is a direct chat. Secrets stay hidden. A rejected answer, wrong login code or wrong two-factor password is asked again up to three times. To review from your own desktop, install your build of `td_pilot` root-owned (for example in `/usr/local/libexec/tgk`) so its code hash matches the pins in your Swift app, and start it as the worker with `--owner-uid YOUR_UID` immediately before `--owner-key`. Then open the prebuilt window with `./script/open_review.sh SOCKET OWNER_KEY WORKER_UID`, which does not build. `./script/build_and_run.sh --build-only` refreshes the prebuilt copy in `build/app/current`; install the matching `td_pilot` from the same build so the pins agree. This relies on the Secure Enclave owner key requiring user presence for every signature: an agent running as your user can reach the owner socket but cannot sign without Touch ID or your password. It can still try to trick you into approving, so read the full review before authenticating.
 
-**Unattended service and one-command deploy.** At first setup the production pilot offers to save the API hash and database key in `secrets` (0600, worker user) beside its roster; answering yes also stands in for `LIVE SEND` on later starts. With both saved it starts without a terminal. `script/install_service.sh WORKER_USER SOCKET OWNER_PUB_FILE` installs it as the launchd daemon `local.tgairlock.worker` (log `/Library/Logs/tgairlock-worker.log`) and writes `~/.config/tgairlock/deploy.env`. After that, `script/deploy.sh` installs the prebuilt `td_pilot`, restarts the service and reopens the window; it refuses when the prebuilt app does not pin that worker. If Telegram ever asks to log in again, the service exits cleanly and the worker must be run once in a terminal. Anyone with root can read the saved secrets.
+**Unattended service and one-command deploy.** At first setup the production pilot offers to save the API hash and database key in `secrets` (0600, worker user) beside its roster; answering yes also stands in for `LIVE SEND` on later starts. With both saved it starts without a terminal. `script/install_service.sh WORKER_USER SOCKET OWNER_PUB_FILE` installs it as the launchd daemon `local.tgk.worker` (log `/Library/Logs/tgk-worker.log`) and writes `~/.config/tgk/deploy.env`. After that, `script/deploy.sh` installs the prebuilt `td_pilot`, restarts the service and reopens the window; it refuses when the prebuilt app does not pin that worker. If Telegram ever asks to log in again, the service exits cleanly and the worker must be run once in a terminal. Anyone with root can read the saved secrets.
 
 **Emergency stop without the window.** `./script/stop.sh` unloads the worker service (needs your admin password, which agents do not have); `./script/stop.sh start` loads it again.
 
@@ -406,13 +406,13 @@ On a real main-network account the author has run reads, search, approved sends,
 
 ## Run agents as a separate macOS user
 
-The strongest boundary: agents run as a non-admin user `tgagent`, so they cannot read your home folder (the Telegram app's data, browsers, the owner key), cannot `sudo`, cannot change what you build and deploy, and cannot raise Touch ID prompts in your session. They still use tgairlock, limited to the chats you allow. This is a fresh worker setup: the worker's state is bound to the agent UID, so you log in to Telegram again and re-add chats. Run every command from your own account in fish, in order.
+The strongest boundary: agents run as a non-admin user `tgagent`, so they cannot read your home folder (the Telegram app's data, browsers, the owner key), cannot `sudo`, cannot change what you build and deploy, and cannot raise Touch ID prompts in your session. They still use tgk, limited to the chats you allow. This is a fresh worker setup: the worker's state is bound to the agent UID, so you log in to Telegram again and re-add chats. Run every command from your own account in fish, in order.
 
 1. Keep other users out of your home folder, then create the agent user (it asks for a password for `tgagent`; keep it in your password manager). The last command must print that `tgagent` is NOT a member of admin.
 
 ```fish
 chmod 700 ~
-sudo sysadminctl -addUser tgagent -fullName "tgairlock agents" -password -
+sudo sysadminctl -addUser tgagent -fullName "tgk agents" -password -
 id tgagent
 dseditgroup -o checkmember -m tgagent admin
 ```
@@ -420,61 +420,61 @@ dseditgroup -o checkmember -m tgagent admin
 2. Stop the current worker, install today's build root-owned and make a new fingerprint-only owner key:
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 ./script/stop.sh
-sudo install -o root -g wheel -m 755 build/native/td_pilot build/release/tgairlock build/release/tg /usr/local/libexec/tgairlock/
-mkdir -m 700 ~/.tgairlock-owner
-./build/release/tg-enroll ~/.tgairlock-owner/owner.key > ~/.tgairlock-owner/owner.pub
+sudo install -o root -g wheel -m 755 build/native/td_pilot build/release/tgk-mcp build/release/tgk /usr/local/libexec/tgk/
+mkdir -m 700 ~/.tgk-owner
+./build/release/tg-enroll ~/.tgk-owner/owner.key > ~/.tgk-owner/owner.pub
 ```
 
 3. First start as the worker, in this terminal. Have ready: your Telegram account ID, the API ID and hash (my.telegram.org), the ID of one chat that will stay first (it can never be removed), a new database key (`openssl rand -hex 32`, saved in your password manager) and your phone. Answer `yes` to saving secrets. When the output shows `Visible test scopes: 1`, press Control-C.
 
 ```fish
-sudo -u tgworker /usr/local/libexec/tgairlock/td_pilot --prod-send-list /Users/Shared/tgairlock/main.sock --client-uid (id -u tgagent) --owner-uid (id -u) --owner-key (cat ~/.tgairlock-owner/owner.pub)
+sudo -u tgworker /usr/local/libexec/tgk/td_pilot --prod-send-list /Users/Shared/tgk/main.sock --client-uid (id -u tgagent) --owner-uid (id -u) --owner-key (cat ~/.tgk-owner/owner.pub)
 ```
 
 4. Install the service for the agent user and open the control panel, then re-add your chats under Chats → Add and set "What agents can change" again:
 
 ```fish
-cd ~/Projects/tgairlock
-./script/install_service.sh tgworker /Users/Shared/tgairlock/main.sock ~/.tgairlock-owner/owner.pub tgagent
+cd ~/Projects/tgk
+./script/install_service.sh tgworker /Users/Shared/tgk/main.sock ~/.tgk-owner/owner.pub tgagent
 and ./script/deploy.sh
 ```
 
-5. If you are moving from an earlier setup where agents ran as you, retire the old worker state: move it aside, then in Telegram (Settings → Devices) terminate the older tgairlock session, the one not logged in today. Once the new setup works, delete the moved folder.
+5. If you are moving from an earlier setup where agents ran as you, retire the old worker state: move it aside, then in Telegram (Settings → Devices) terminate the older tgk session, the one not logged in today. Once the new setup works, delete the moved folder.
 
 ```fish
-sudo ls -la /Users/Shared/tgairlock
-sudo mv /Users/Shared/tgairlock/OLD.sock.prod.td-YOUR_UID /Users/Shared/tgairlock/retired-old
+sudo ls -la /Users/Shared/tgk
+sudo mv /Users/Shared/tgk/OLD.sock.prod.td-YOUR_UID /Users/Shared/tgk/retired-old
 ```
 
-6. Run agents as `tgagent`: open a terminal as that user (`su - tgagent`, or log in to it with fast user switching), install Claude Code there and connect tgairlock:
+6. Run agents as `tgagent`: open a terminal as that user (`su - tgagent`, or log in to it with fast user switching), install Claude Code there and connect tgk:
 
 ```fish
 curl -fsSL https://claude.ai/install.sh | bash
-claude mcp add --scope user tgairlock -- /usr/local/libexec/tgairlock/tgairlock /Users/Shared/tgairlock/main.sock --service-uid (id -u tgworker)
+claude mcp add --scope user tgk -- /usr/local/libexec/tgk/tgk-mcp /Users/Shared/tgk/main.sock --service-uid (id -u tgworker)
 ```
 
 Back in your own account, copy the skill:
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 sudo mkdir -p /Users/tgagent/.claude/skills
-and sudo cp -R .agents/skills/tgairlock /Users/tgagent/.claude/skills/
+and sudo cp -R .agents/skills/tgk /Users/tgagent/.claude/skills/
 and sudo chown -R tgagent:staff /Users/tgagent/.claude
 ```
 
-7. Check the separation as `tgagent`: `ls /Users/YOUR_USER` and `ls /Users/Shared/tgairlock/main.sock.prod.td-*` must be denied, and this must list your chats:
+7. Check the separation as `tgagent`: `ls /Users/YOUR_USER` and `ls /Users/Shared/tgk/main.sock.prod.td-*` must be denied, and this must list your chats:
 
 ```fish
-/usr/local/libexec/tgairlock/tg --socket /Users/Shared/tgairlock/main.sock --service-uid (id -u tgworker) chats
+/usr/local/libexec/tgk/tgk --socket /Users/Shared/tgk/main.sock --service-uid (id -u tgworker) chats
 ```
 
 From then on, agents that work on this repository use their own clone under `/Users/tgagent`. To take their work, review it and build it from your account:
 
 ```fish
-cd ~/Projects/tgairlock
-sudo -u tgagent git -C /Users/tgagent/Projects/tgairlock bundle create /tmp/agent.bundle main
+cd ~/Projects/tgk
+sudo -u tgagent git -C /Users/tgagent/Projects/tgk bundle create /tmp/agent.bundle main
 and git fetch /tmp/agent.bundle main:agent-review
 and git log -p main..agent-review
 ```
@@ -488,7 +488,7 @@ Use two distinct non-root macOS accounts with separate trusted checkouts. The wo
 On the agent account, record the numeric UID from the final command.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 uv run --no-project --with ninja sh check.sh
 and id -u
 ```
@@ -496,7 +496,7 @@ and id -u
 On the worker account, enter that UID when prompted.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 uv run --no-project --with ninja sh check.sh
 and uv run --no-project --with ninja sh native/build.sh
 and read -P 'Agent UID: ' agent_uid

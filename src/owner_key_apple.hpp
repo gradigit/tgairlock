@@ -95,7 +95,7 @@ inline std::string payload(std::string_view nonce, std::string_view command) {
       command.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz -_") !=
           command.npos)
     throw std::runtime_error("Invalid owner request");
-  return "tgairlock.owner.v1\n" + std::string(nonce) + "\n" + std::string(command);
+  return "tgk.owner.v1\n" + std::string(nonce) + "\n" + std::string(command);
 }
 inline std::string sign(SecKeyRef key, std::string_view nonce,
                         std::string_view command) {
@@ -108,7 +108,7 @@ inline std::string sign(SecKeyRef key, std::string_view nonce,
 // Key rotation: the new key proves possession by signing its own public
 // key. The owner authorizes the change separately with the current key.
 inline std::string rotationPayload(std::string_view pub) {
-  return "tgairlock.owner.rotate.v1\n" + std::string(pub);
+  return "tgk.owner.rotate.v1\n" + std::string(pub);
 }
 inline bool verifyRotation(std::string_view pub, std::string_view signature) {
   try {

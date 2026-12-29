@@ -13,9 +13,9 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
     path = directory + "/service.sock"
     key = directory + "/test.key"
     public = subprocess.check_output([enroll, key], text=True, timeout=5).strip()
-    with child("build/release/tgairlockd", "--persistent-simulation", path, public) as daemon:
+    with child("build/release/tgkd", "--persistent-simulation", path, public) as daemon:
         assert daemon.stdout.readline() == "ready\n"
-        with child("build/release/tgairlock", path) as client:
+        with child("build/release/tgk-mcp", path) as client:
             send(client, "initialize", dict(protocolVersion="2025-11-25", clientInfo={}, capabilities={}))
             send(client, "notifications/initialized", {}, None)
             def tool(name, /, **args):

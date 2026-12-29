@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as folder:
                     pass
             assert client.wait(timeout=4)==1
     # The same daemon name and protocol from a different build must fail too.
-    debug = "build/debug/tgairlockd"
+    debug = "build/debug/tgkd"
     if MAC and os.path.isfile(debug):
         alternate = folder + "/alternate"
         os.mkdir(alternate, 0o700)
@@ -159,4 +159,4 @@ with tempfile.TemporaryDirectory(dir="/tmp") as folder:
     with start() as server:
         assert server.stdout.readline()=="ready\n"
         assert owner("list")["stopped"]
-print("Swift owner reconnect, rejected unpaired clients, signed decisions, retained permissions and stop passed")
+print(("Swift" if MAC else "Terminal") + " owner reconnect, rejected unpaired clients, signed decisions, retained permissions and stop passed")

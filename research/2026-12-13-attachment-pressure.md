@@ -15,7 +15,7 @@ The baseline accepted all 24. The candidate accepted 12 and refused 12, leaving 
 Repeat the candidate measurement from fish on macOS after the [build prerequisites](../docs/operator-guide.md).
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 uv run --no-project --with ninja sh check.sh
 and /usr/bin/time -l ./build/release/attachment_budget_test --pressure
 ```

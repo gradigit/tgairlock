@@ -48,7 +48,7 @@ def exercise(case):
                 server.stdin.flush()
                 assert server.stdout.readline().strip() == reply
 
-            with child("build/release/tgairlock", path) as agent:
+            with child("build/release/tgk-mcp", path) as agent:
                 send(agent, "initialize", dict(protocolVersion="2025-11-25",clientInfo={},capabilities={}))
                 send(agent, "notifications/initialized", {}, None)
                 tools = send(agent, "tools/list", {})["result"]["tools"]
@@ -129,7 +129,7 @@ def exercise(case):
                     activate(1,"confirmed")
                     activate(2,"directed")
                     manual(approved="confirmed",sibling="directed",other="disabled")
-                    listing=subprocess.run(["build/release/tg","--socket",path,"chats"],
+                    listing=subprocess.run(["build/release/tgk","--socket",path,"chats"],
                                            text=True,capture_output=True,timeout=5,check=True)
                     assert json.loads(listing.stdout)==call(agent,"list_chats")["result"]["structuredContent"]
                     assert propose("other")["isError"]
@@ -329,7 +329,7 @@ def exercise(case):
                         assert first["offset"]==1 and not first["complete"]
                         return dict(**meta,offset=1,file=first["file"],hex="62")
                     part=begin()
-                    with child("build/release/tgairlock",path) as other:
+                    with child("build/release/tgk-mcp",path) as other:
                         send(other,"initialize",dict(protocolVersion="2025-11-25",clientInfo={},capabilities={}))
                         send(other,"notifications/initialized",{},None)
                         assert call(other,"stage_file",**part)["result"]["isError"]
@@ -402,12 +402,12 @@ def exercise(case):
                 if react:
                     draft=thumbs
                 if case=="reaction":
-                    result=subprocess.run(["build/release/tg","--socket",path,"react","approved","501","17"],
+                    result=subprocess.run(["build/release/tgk","--socket",path,"react","approved","501","17"],
                                           text=True,capture_output=True,timeout=5,check=True)
                     assert json.loads(result.stdout)["state"]=="instruction"
                 reply = case in ("direct_reply","direct_edit","reply","edit","delete","mismatch","edit_before_confirm")
                 if case=="reply":
-                    result=subprocess.run(["build/release/tg","--socket",path,"propose","approved","501",
+                    result=subprocess.run(["build/release/tgk","--socket",path,"propose","approved","501",
                                            "--reply-to","17","--format","bold:0:2"],
                                           input="QA sample",text=True,capture_output=True,timeout=5,check=True)
                     assert json.loads(result.stdout)["state"]=="instruction"
@@ -422,7 +422,7 @@ def exercise(case):
                     staging = Path(path+".offline.sqlite.uploads")
                     source.write_bytes(raw)
                     if case in ("photo","document"):
-                        result=subprocess.run(["build/release/tg","--socket",path,"propose","approved","501",
+                        result=subprocess.run(["build/release/tgk","--socket",path,"propose","approved","501",
                                                "--photo" if photo else "--file",str(source)],
                                               input="QA sample",text=True,capture_output=True,timeout=8,check=True)
                         assert json.loads(result.stdout)["state"]=="instruction"

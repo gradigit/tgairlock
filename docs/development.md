@@ -1,6 +1,6 @@
 # Development and simulation
 
-Build, simulate and test without a Telegram account. The daemon `tgairlockd` serves synthetic chats; `tgairlock` is the stdio MCP adapter and `tg` the command line client.
+Build, simulate and test without a Telegram account. The daemon `tgkd` serves synthetic chats; `tgk-mcp` is the stdio MCP adapter and `tgk` the command line client.
 
 ## Headless CLI and MCP
 
@@ -10,29 +10,29 @@ With Xcode command line tools, CMake 3.25+, simdjson and uv installed, use fish 
 uv run --no-project --with ninja sh check.sh
 mkdir -p build/demo
 chmod 700 build/demo
-./build/release/tgairlockd --synthetic "$PWD/build/demo/service.sock"
+./build/release/tgkd --synthetic "$PWD/build/demo/service.sock"
 ```
 
 Use a second terminal in the same project root.
 
 ```fish
 set sock "$PWD/build/demo/service.sock"
-./build/release/tg --socket "$sock" chats
-./build/release/tg --socket "$sock" history c1 --limit 20
-printf '%s' '테스트' | ./build/release/tg --socket "$sock" search-in c1
-printf '%s' 'Example draft' | ./build/release/tg --socket "$sock" propose c1 203 --reply-to 17
-./build/release/tg --socket "$sock" status c1 203
-./build/release/tg --socket "$sock" cancel c1 203
+./build/release/tgk --socket "$sock" chats
+./build/release/tgk --socket "$sock" history c1 --limit 20
+printf '%s' '테스트' | ./build/release/tgk --socket "$sock" search-in c1
+printf '%s' 'Example draft' | ./build/release/tgk --socket "$sock" propose c1 203 --reply-to 17
+./build/release/tgk --socket "$sock" status c1 203
+./build/release/tgk --socket "$sock" cancel c1 203
 ```
 
-Configure an MCP host to launch the absolute path of build/release/tgairlock with the same absolute socket path as its only argument. Stop the demo daemon with Ctrl-C. Reusing this directory retains action keys and policy changes. Choose a fresh positive decimal action ID for new proposals. Use --file PATH on propose to stage a regular file from the calling client's filesystem. The service receives bytes only. Request text and search terms are read verbatim from stdin. Output is JSON. Exit status 1 means a transport or protocol failure, 2 invalid usage and 3 unavailable or denied.
+Configure an MCP host to launch the absolute path of build/release/tgk-mcp with the same absolute socket path as its only argument. Stop the demo daemon with Ctrl-C. Reusing this directory retains action keys and policy changes. Choose a fresh positive decimal action ID for new proposals. Use --file PATH on propose to stage a regular file from the calling client's filesystem. The service receives bytes only. Request text and search terms are read verbatim from stdin. Output is JSON. Exit status 1 means a transport or protocol failure, 2 invalid usage and 3 unavailable or denied.
 
 ## Formatting text and captions
 
 Pass the same value to CLI `--format` or MCP `propose_action.format`. The example makes 보고서 bold and Q4 inline code.
 
 ```fish
-printf '%s' '👍보고서 Q4' | ./build/release/tg --socket "$sock" propose c1 204 --format 'bold:1:3,code:5:2'
+printf '%s' '👍보고서 Q4' | ./build/release/tgk --socket "$sock" propose c1 204 --format 'bold:1:3,code:5:2'
 ```
 
 Each comma-separated entry is `style:start:length`. Count Unicode code points from zero, including spaces and combining marks. Use bold, italic, underline, strike or code. Supply up to 64 sorted, non-overlapping ranges. Omit the argument for plain text. Formatting is part of the approved payload. A format change needs a new action ID and its own authorization. TDLib receives explicit UTF-16 entities. No Markdown parser or hidden link destination is involved.
@@ -42,13 +42,13 @@ Each comma-separated entry is `style:start:length`. Count Unicode code points fr
 For a signed simulation, start this in place of the standalone daemon. Use a fresh private directory for each independent simulation.
 
 ```fish
-cd ~/Projects/tgairlock
-set demo (mktemp -d /tmp/tgairlock.XXXXXXXX)
+cd ~/Projects/tgk
+set demo (mktemp -d /tmp/tgk.XXXXXXXX)
 echo "$demo/service.sock"
-./build/release/tg-owner --simulation "$demo/service.sock"
+./build/release/tgk-sim-owner --simulation "$demo/service.sock"
 ```
 
-Connect tg or tgairlock to the printed socket from another terminal. Enter `list` to refresh. Check the account, principal, peer, topic, operation, target and payload. Non-ASCII bytes are escaped. The initial summary includes 64 attachment bytes and a digest. Enter `preview ID OFFSET` to fetch up to 4096 bytes in hex starting at a zero-based byte offset. Use synthetic inputs only. Copy the full item ID into `instruct ID`, `confirm ID` or `reject ID`. Type `yes` to sign. Check the returned accepted field. Refresh after 60 seconds. Use `policy c1 1 10000` to make c1 read-only at revision 1. The five positions govern visibility, sends, replies, reactions and uploads. Values 0 through 4 mean hidden or disabled, read-only, confirmed, directed and automatic. The terminal can configure automatic text and reaction modes. Only the replay harness supplies events in the simulation. The signed `stop` persists. Use `quit` to end the session.
+Connect tgk or tgk-mcp to the printed socket from another terminal. Enter `list` to refresh. Check the account, principal, peer, topic, operation, target and payload. Non-ASCII bytes are escaped. The initial summary includes 64 attachment bytes and a digest. Enter `preview ID OFFSET` to fetch up to 4096 bytes in hex starting at a zero-based byte offset. Use synthetic inputs only. Copy the full item ID into `instruct ID`, `confirm ID` or `reject ID`. Type `yes` to sign. Check the returned accepted field. Refresh after 60 seconds. Use `policy c1 1 10000` to make c1 read-only at revision 1. The five positions govern visibility, sends, replies, reactions and uploads. Values 0 through 4 mean hidden or disabled, read-only, confirmed, directed and automatic. The terminal can configure automatic text and reaction modes. Only the replay harness supplies events in the simulation. The signed `stop` persists. Use `quit` to end the session.
 
 The terminal requests a temporary Secure Enclave key with user presence and has no software fallback. Automated tests use a different executable with a software key. The daemon trusts the launching parent to supply the public key. That tests message integrity within a simulation and does not establish operator identity across restarts. Protected installation, separate identities and independent key enrollment remain required before using real data.
 
@@ -64,7 +64,7 @@ Standalone --synthetic accepts proposals without an owner channel. The separate 
 
 ## Separate-user IPC simulation
 
-The isolated fixture accepts `tgairlockd --isolated-simulation SOCKET CLIENT_UID`. It requires distinct non-root service and client users, a service-owned socket directory with mode 0710 and the service’s effective group, and group traversal for the client. Use a dedicated group and protected parent directories. The socket is 0660 and each client UID has a separate 0700 state directory. The service checks the kernel peer UID before reading frames. The only visible fixture is read-only. The clients accept `tgairlock SOCKET --service-uid SERVICE_UID` and `tg --socket SOCKET --service-uid SERVICE_UID chats`. Without an explicit UID each pins its own effective UID. The bridge repeats this check on reconnect.
+The isolated fixture accepts `tgkd --isolated-simulation SOCKET CLIENT_UID`. It requires distinct non-root service and client users, a service-owned socket directory with mode 0710 and the service’s effective group, and group traversal for the client. Use a dedicated group and protected parent directories. The socket is 0660 and each client UID has a separate 0700 state directory. The service checks the kernel peer UID before reading frames. The only visible fixture is read-only. The clients accept `tgk-mcp SOCKET --service-uid SERVICE_UID` and `tgk --socket SOCKET --service-uid SERVICE_UID chats`. Without an explicit UID each pins its own effective UID. The bridge repeats this check on reconnect.
 
 The native reader supports the same separation with `td_reader MODE SOCKET --client-uid CLIENT_UID`. The [two-user drill](operator-guide.md#two-user-reader-drill) uses synthetic data. Automated non-root QA verifies refusals on both ends and successful same-user pinning. A positive two-user run and protected installation are still pending. Two agents running under the same client UID share its rights. This fixture never reads Telegram credentials.
 
@@ -91,7 +91,7 @@ See the [Telegram agent skills](agent-skills.md) for catch-up, research, follow-
 After [building the core and native commands](operator-guide.md#stage-a-local-command-release), run in fish from a GUI login with Claude Code and Codex installed.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 python3 tests/hosts.py
 python3 tests/supervision.py --hosts
 ```
@@ -104,7 +104,7 @@ Host checks use disposable configuration and synthetic chats. A loopback server 
 
 Each enabled scope currently has an in-memory SQLite projection. Literal search uses FTS5 trigrams for queries of three or more Unicode code points and substring matching for shorter input. Results are ordered by descending message ID. Pass the returned opaque cursor with the same query, chat and limit to request another page. A change invalidates outstanding cursors. Pages expire after two minutes and each scope retains at most 128 cursor records. The single-page cache is capped at 64 KiB per scope. The native reader accepts a 1–31 day window based on the original send date. Each projection keeps at most 1,024 message IDs, including deletion and exclusion markers. Expiry invalidates cached responses and cursors before reads and runs during idle polling. This limit covers the in-memory projection only. It does not guarantee secure erasure, limit the TDLib session store or recover source gaps.
 
-On macOS the separate native build requires Apple development tools including gperf and Homebrew OpenSSL 3. On Linux it uses the distribution's OpenSSL 3 and the packages in the [Linux setup guide](setup-linux.md#1-build); the same `check.sh` and `native/build.sh` run there, with the `tgairlock-owner` terminal standing in for the Swift owner fixture. [linux/Dockerfile](../linux/Dockerfile) is a ready build and test image, and [linux/install-test](../linux/install-test/) runs `script/linux/install.sh` and the hardened unit under systemd. From the project root in fish, run
+On macOS the separate native build requires Apple development tools including gperf and Homebrew OpenSSL 3. On Linux it uses the distribution's OpenSSL 3 and the packages in the [Linux setup guide](setup-linux.md#1-build); the same `check.sh` and `native/build.sh` run there, with the `tgk-owner` terminal standing in for the Swift owner fixture. [linux/Dockerfile](../linux/Dockerfile) is a ready build and test image, and [linux/install-test](../linux/install-test/) runs `script/linux/install.sh` and the hardened unit under systemd. From the project root in fish, run
 
 ```fish
 uv run --no-project --with ninja sh native/build.sh
@@ -123,7 +123,7 @@ Use a dedicated private directory per daemon. The synthetic service keeps synthe
 
 The outbox binds the complete payload and destination to a SHA-256 fingerprint. It stores scope, key, digest, state and receipt metadata. Proposal bytes and owner grants stay in memory. Outstanding approvals expire after five minutes or restart. A crash after a dispatch reservation leaves an unknown outcome. It never triggers a blind retry. Uncertain actions with no temporary receipt require independent review. Emergency stop persists across restarts. These are synthetic fixtures only. Do not use real messages in this unencrypted development store.
 
-### tgairlock Control Panel for macOS
+### tgk Control Panel for macOS
 
 Run from the project root in fish. The first command builds an ad hoc signed local app and runs an isolated rejection test. The second opens a new simulation with an empty queue.
 

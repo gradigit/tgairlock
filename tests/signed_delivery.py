@@ -33,7 +33,7 @@ def exercise(outcome):
                 server.stdin.flush()
                 assert server.stdout.readline().strip() == expected
 
-            with child("build/release/tgairlock", path) as client:
+            with child("build/release/tgk-mcp", path) as client:
                 send(client, "initialize", dict(protocolVersion="2025-11-25",clientInfo={},capabilities={}))
                 send(client, "notifications/initialized", {}, None)
                 ref = dict(chat="c1", action_id="101")

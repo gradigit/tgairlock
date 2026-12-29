@@ -7,7 +7,7 @@ The [stdio probe](../tests/read_probe.py) prepares a fresh numeric request ID be
 Run from fish after the [build](../docs/operator-guide.md#build-and-verify).
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 python3 tests/latency.py
 python3 tests/concurrent_reads.py
 python3 tests/concurrent_reads.py --native

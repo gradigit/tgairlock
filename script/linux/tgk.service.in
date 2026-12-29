@@ -1,16 +1,16 @@
-# tgairlock worker: holds the Telegram session as its own user and serves
-# agents and the owner on Unix sockets in /var/lib/tgairlock.
+# tgk worker: holds the Telegram session as its own user and serves
+# agents and the owner on Unix sockets in /var/lib/tgk.
 # Written by script/linux/install.sh; @...@ values are filled in there.
 [Unit]
-Description=tgairlock Telegram worker
+Description=tgk Telegram worker
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=tgairlock
-Group=tgairlock
-ExecStart=/usr/local/libexec/tgairlock/td_pilot --prod-send-list /var/lib/tgairlock/worker.sock --client-uid @CLIENT_UID@ --owner-uid @OWNER_UID@ --owner-key @OWNER_KEY@
+User=tgk
+Group=tgk
+ExecStart=/usr/local/libexec/tgk/td_pilot --prod-send-list /var/lib/tgk/worker.sock --client-uid @CLIENT_UID@ --owner-uid @OWNER_UID@ --owner-key @OWNER_KEY@
 # Restart after a crash; a clean exit (for example "log in again") stays down.
 Restart=on-failure
 RestartSec=30
@@ -18,7 +18,7 @@ RestartSec=30
 # command). A restart cannot fix either, so stay stopped.
 RestartPreventExitStatus=2
 # The socket folder must be exactly 0710 and owned by the worker's group.
-StateDirectory=tgairlock
+StateDirectory=tgk
 StateDirectoryMode=0710
 UMask=0077
 LimitNOFILE=8192

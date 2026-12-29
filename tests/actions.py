@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as root:
         assert server.stdout.readline() == "ready\n"
         event("u")
         assert owner("offline policy directed " + owner("list")["policyId"])["accepted"]
-        with child("build/release/tgairlock", path) as agent:
+        with child("build/release/tgk-mcp", path) as agent:
             send(agent, "initialize", dict(protocolVersion="2025-11-25", clientInfo={}, capabilities={}))
             send(agent, "notifications/initialized", {}, None)
             names = [t["name"] for t in send(agent, "tools/list", {})["result"]["tools"]]

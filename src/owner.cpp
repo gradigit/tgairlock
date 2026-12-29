@@ -99,7 +99,7 @@ void review(Session &session) {
 } // namespace
 int main(int argc, char **argv) try {
   if (argc != 3 || string_view(argv[1]) != "--simulation") {
-    cerr << "Usage: tg-owner --simulation /private/directory/service.sock\n";
+    cerr << "Usage: tgk-sim-owner --simulation /private/directory/service.sock\n";
     return 2;
   }
 #ifndef TG_OWNER_SOFTWARE_TEST
@@ -108,7 +108,7 @@ int main(int argc, char **argv) try {
       return 2;
 #endif
   signal(SIGPIPE, SIG_IGN);
-  auto exe = filesystem::canonical(argv[0]).parent_path() / "tgairlockd";
+  auto exe = filesystem::canonical(argv[0]).parent_path() / "tgkd";
   int requests[2], responses[2];
   if (pipe(requests) || pipe(responses))
     return 1;

@@ -99,12 +99,12 @@ optional<string> loadRotation(const string &path) {
   istringstream in(text);
   string magic, pub, sig;
   if (!ok || !(in >> magic >> pub >> sig) ||
-      magic != "tgairlock-owner-rotation-v1" || !owner::verifyRotation(pub, sig))
+      magic != "tgk-owner-rotation-v1" || !owner::verifyRotation(pub, sig))
     throw runtime_error("invalid owner rotation");
   return pub;
 }
 void saveRotation(const string &path, const string &pub, const string &sig) {
-  auto text = "tgairlock-owner-rotation-v1 " + pub + " " + sig + "\n";
+  auto text = "tgk-owner-rotation-v1 " + pub + " " + sig + "\n";
   auto tmp = path + ".tmp";
   unlink(tmp.c_str());
   int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC |
@@ -546,7 +546,7 @@ string requestDigest(const SettingRequest &r) {
   string members;
   for (auto m : r.members)
     members += to_string(m) + ",";
-  return sha256("tgairlock-request-v1\n" + to_string(r.id) + "\n" + r.setting +
+  return sha256("tgk-request-v1\n" + to_string(r.id) + "\n" + r.setting +
                 "\n" + r.alias + "\n" + r.value + "\n" + r.command + "\n" +
                 r.mode + "\n" + to_string(r.perHour) + "\n" + r.title + "\n" +
                 r.join + "\n" + members);

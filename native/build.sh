@@ -35,8 +35,8 @@ cmake --build build/native --target td_feed_test -j 4
 build/native/td_feed_test
 cmake --build build/native --target td_reader -j 4
 cmake --preset release
-cmake --build --preset release --target tgairlock tg
-python3 tests/slow_reader.py build/native/td_reader build/release/tgairlock --native
+cmake --build --preset release --target tgk-mcp tgk
+python3 tests/slow_reader.py build/native/td_reader build/release/tgk-mcp --native
 python3 tests/native_reader.py
 cmake --build build/native --target td_dispatch_test -j 4
 build/native/td_dispatch_test

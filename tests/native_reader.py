@@ -14,7 +14,7 @@ def exercise():
                 server.stdin.write(cmd)
                 server.stdin.flush()
                 assert server.stdout.readline()=="applied\n"
-            with child("build/release/tgairlock",path) as p:
+            with child("build/release/tgk-mcp",path) as p:
                 init={"protocolVersion":"2025-11-25","clientInfo":{"name":"qa","version":"1"},"capabilities":{}}
                 send(p,"initialize",init)
                 send(p,"notifications/initialized",{},None)
@@ -62,7 +62,7 @@ def exercise():
                 # The CLI exposes the same tools.
                 import json as _json
                 def tg(*args):
-                    out=subprocess.run(["build/release/tg","--socket",path,*args],capture_output=True,text=True,timeout=30)
+                    out=subprocess.run(["build/release/tgk","--socket",path,*args],capture_output=True,text=True,timeout=30)
                     assert out.returncode==0,out.stderr
                     return _json.loads(out.stdout)
                 assert tg("search","거래소","--chat","approved","--limit","5")["results"][0]["id"]=="17"
@@ -77,7 +77,7 @@ def exercise():
                 assert start["count"]==0 and start["timed_out"] and start["cursor"]=="approved:17"
                 got={}
                 def waiter():
-                    with child("build/release/tgairlock",path) as q:
+                    with child("build/release/tgk-mcp",path) as q:
                         send(q,"initialize",init)
                         send(q,"notifications/initialized",{},None)
                         got["r"]=call(q,"wait_for_messages",cursor=start["cursor"],timeout=20)["result"]["structuredContent"]
@@ -101,7 +101,7 @@ def exercise():
                 assert "error" in call(p,"wait_for_messages",cursor="bad cursor")
                 assert "error" in call(p,"wait_for_messages",timeout=61)
                 with open(root+"/cur","w") as f: f.write("approved:42\n")
-                out=subprocess.run(["build/release/tg","--socket",path,"watch","--once","--cursor-file",root+"/cur"],capture_output=True,text=True,timeout=30)
+                out=subprocess.run(["build/release/tgk","--socket",path,"watch","--once","--cursor-file",root+"/cur"],capture_output=True,text=True,timeout=30)
                 assert out.returncode==0,out.stderr
                 lines=[_json.loads(x) for x in out.stdout.splitlines()]
                 assert [m["id"] for m in lines]==["43"] and open(root+"/cur").read()=="approved:43\n"
@@ -170,7 +170,7 @@ def multiple():
                 server.stdin.flush()
                 for _ in commands:
                     assert server.stdout.readline()=="applied\n"
-            with child("build/release/tgairlock",path) as client:
+            with child("build/release/tgk-mcp",path) as client:
                 send(client,"initialize",dict(protocolVersion="2025-11-25",clientInfo={},capabilities={}))
                 send(client,"notifications/initialized",{},None)
                 def result(name,**args):
@@ -242,7 +242,7 @@ def isolated():
             server.stdin.write("au")
             server.stdin.flush()
             assert [server.stdout.readline() for _ in range(2)]==["applied\n"]*2
-            result=subprocess.run(["build/release/tgairlock",path,"--service-uid",uid],
+            result=subprocess.run(["build/release/tgk-mcp",path,"--service-uid",uid],
                                   input=b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n',
                                   timeout=5,capture_output=True)
             assert result.returncode==1 and not result.stdout

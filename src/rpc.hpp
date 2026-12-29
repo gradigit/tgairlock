@@ -209,7 +209,7 @@ struct Session {
           version = "2025-11-25";
         result =
             R"({"protocolVersion":")" + string(version) +
-            R"(","capabilities":{"tools":{}},"serverInfo":{"name":"tgairlock","version":"0.1.0"}})";
+            R"(","capabilities":{"tools":{}},"serverInfo":{"name":"tgk","version":"0.1.0"}})";
         state = negotiated;
       } else if (method == "ping")
         result = "{}";

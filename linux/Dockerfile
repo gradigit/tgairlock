@@ -1,6 +1,6 @@
-# Linux development and test image for tgairlock (Ubuntu 24.04).
-#   docker build -t tgairlock-linux-dev linux
-#   docker run --rm --user 1000:1000 -v "$PWD:/src" -w /src tgairlock-linux-dev sh linux/check.sh
+# Linux development and test image for tgk (Ubuntu 24.04).
+#   docker build -t tgk-linux-dev linux
+#   docker run --rm --user 1000:1000 -v "$PWD:/src" -w /src tgk-linux-dev sh linux/check.sh
 FROM ubuntu:24.04 AS base
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       build-essential cmake ninja-build gperf zlib1g-dev libssl-dev \

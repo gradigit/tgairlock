@@ -1,6 +1,6 @@
 # Telegram agent skills
 
-`tgairlock` is the main skill: the full tool set (MCP names and `tg` CLI equivalents), permissions including autonomous chats, search strategy, media, sending and the agent-sent ledger. The four workflow skills are short recipes on top of it.
+`tgk` is the main skill: the full tool set (MCP names and `tgk` CLI equivalents), permissions including autonomous chats, search strategy, media, sending and the agent-sent ledger. The four workflow skills are short recipes on top of it.
 
 Start with the [synthetic worker](development.md) and a configured [MCP connection](mcp.md). Run the host from a trusted checkout of this project. Codex uses the skills under `.agents/skills`. The matching `.claude/skills` entries are relative links to the same files. Preserve those links when copying a checkout. No global installation is needed for this project.
 
@@ -9,7 +9,7 @@ Use the alias shown by `list_chats`. The synthetic examples below use `c1`. Pref
 | Workflow | Example request |
 |---|---|
 | [Catch up](../.agents/skills/telegram-catch-up/SKILL.md) | `$telegram-catch-up Summarize recent decisions and open questions in c1.` |
-| [tgairlock (main)](../.agents/skills/tgairlock/SKILL.md) | `/tgairlock Find the API documentation PDF someone sent about a month ago.` |
+| [tgk (main)](../.agents/skills/tgk/SKILL.md) | `/tgk Find the API documentation PDF someone sent about a month ago.` |
 | [Research](../.agents/skills/telegram-research/SKILL.md) | `/telegram-research What does c1 say about 테스트? Cite the messages.` |
 | [Follow-ups](../.agents/skills/telegram-follow-ups/SKILL.md) | `$telegram-follow-ups Find commitments in c1. Flag missing owners and dates.` |
 | [Draft](../.agents/skills/telegram-draft/SKILL.md) | `/telegram-draft Write a short unsent acknowledgment of c1 message 17.` |
@@ -21,7 +21,7 @@ Each skill requests only discovery, history and search. Drafts stay in the host 
 After building the core and native commands, run in fish with both clients installed.
 
 ```fish
-cd ~/Projects/tgairlock
+cd ~/Projects/tgk
 python3 tests/hosts.py
 and python3 tests/supervision.py --hosts
 ```
