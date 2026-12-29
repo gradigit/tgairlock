@@ -1,5 +1,6 @@
 #pragma once
 #include "access.hpp"
+#include "platform.hpp"
 #include "upload.hpp"
 #include <array>
 #include <dirent.h>
@@ -16,7 +17,25 @@ namespace tg {
 // Record both inodes before writing any payload. Hold the file lock until
 // TDLib has finished consuming the upload, including uncertain handoffs.
 class StagedFile {
+#ifdef __APPLE__
   static constexpr auto attribute = "local.tgairlock.staging.v1";
+  static int setMarker(int fd, const void *v, size_t n) {
+    return fsetxattr(fd, attribute, v, n, 0, XATTR_CREATE);
+  }
+  static ssize_t getMarker(int fd, void *v, size_t n) {
+    return fgetxattr(fd, attribute, v, n, 0, 0);
+  }
+  static constexpr int noMarker = ENOATTR;
+#else
+  static constexpr auto attribute = "user.tgairlock.staging.v1";
+  static int setMarker(int fd, const void *v, size_t n) {
+    return fsetxattr(fd, attribute, v, n, XATTR_CREATE);
+  }
+  static ssize_t getMarker(int fd, void *v, size_t n) {
+    return fgetxattr(fd, attribute, v, n);
+  }
+  static constexpr int noMarker = ENODATA;
+#endif
   using Stamp = std::array<uint64_t, 3>;
   struct Fd {
     int value = -1;
@@ -123,14 +142,14 @@ public:
     check(parent.value >= 0);
     name = basename;
     path = folder + "/" + name;
-    file.value = openat(parent.value, name.c_str(),
-                        O_RDWR | O_CREAT | O_EXCL | O_EXLOCK | O_NONBLOCK |
-                            O_NOFOLLOW | O_CLOEXEC,
-                        0600);
+    file.value = platform::lockAfterOpen(
+        openat(parent.value, name.c_str(),
+               O_RDWR | O_CREAT | O_EXCL | platform::exclusiveOpenFlag |
+                   O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC,
+               0600));
     check(file.value >= 0);
     auto marker = stamp(parent.value, file.value);
-    check(fsetxattr(file.value, attribute, marker.data(), sizeof marker, 0,
-                    XATTR_CREATE) == 0 &&
+    check(setMarker(file.value, marker.data(), sizeof marker) == 0 &&
           fchmod(file.value, 0400) == 0);
     validatePaths(root, 0);
     while (!data.empty()) {
@@ -164,16 +183,16 @@ public:
         if (fstatat(dir.value, name.c_str(), &f, AT_SYMLINK_NOFOLLOW) ||
             !valid(f, S_IFREG) || f.st_nlink != 1)
           return;
-        Fd fd(
-            openat(dir.value, name.c_str(),
-                   O_RDONLY | O_EXLOCK | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
+        Fd fd(platform::lockAfterOpen(openat(
+            dir.value, name.c_str(),
+            O_RDONLY | platform::exclusiveOpenFlag | O_NONBLOCK | O_NOFOLLOW |
+                O_CLOEXEC)));
         if (fd.value < 0 && (errno == EWOULDBLOCK || errno == ENOENT))
           return;
         check(fd.value >= 0);
         Stamp marker{};
-        auto n =
-            fgetxattr(fd.value, attribute, marker.data(), sizeof marker, 0, 0);
-        if (n < 0 && errno == ENOATTR)
+        auto n = getMarker(fd.value, marker.data(), sizeof marker);
+        if (n < 0 && errno == noMarker)
           return;
         check(n == sizeof marker && marker == stamp(dir.value, fd.value));
         check(removeExact(dir.value, fd.value, name.c_str()));

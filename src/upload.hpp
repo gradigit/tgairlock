@@ -1,6 +1,7 @@
 #pragma once
 #include "attachment_budget.hpp"
 #include "digest.hpp"
+#include "platform.hpp"
 #include "policy.hpp"
 #include <algorithm>
 #include <array>
@@ -69,7 +70,7 @@ public:
       if (!reservation.acquire(total))
         return {};
       unsigned char random[24];
-      arc4random_buf(random, sizeof random);
+      platform::randomBytes(random, sizeof random);
       active.emplace(Buffer{std::move(reservation),
                             scope,
                             hexString(random, sizeof random),

@@ -6,8 +6,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <fcntl.h>
+#ifdef __APPLE__
 #include <readpassphrase.h>
+#else
+#include <csignal>
+#include <termios.h>
+#endif
 #include <stdexcept>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <sys/resource.h>
@@ -30,13 +36,71 @@ inline void wipe(char *p, size_t n) {
   while (n--)
     *v++ = 0;
 }
+#ifdef __APPLE__
+inline bool readSecret(const char *prompt, char *out, size_t size, bool echo) {
+  return readpassphrase(prompt, out, size,
+                        RPP_REQUIRE_TTY | (echo ? RPP_ECHO_ON : RPP_ECHO_OFF));
+}
+#else
+// readpassphrase(3) equivalent: read one line from the controlling
+// terminal, without echo unless asked, restoring the terminal afterwards.
+inline bool readSecret(const char *prompt, char *out, size_t size, bool echo) {
+  int fd = open("/dev/tty", O_RDWR | O_CLOEXEC | O_NOCTTY);
+  if (fd < 0 || size < 2) {
+    if (fd >= 0)
+      close(fd);
+    return false;
+  }
+  termios saved{}, quiet{};
+  bool changed = false;
+  if (!echo && tcgetattr(fd, &saved) == 0) {
+    quiet = saved;
+    quiet.c_lflag &= ~tcflag_t(ECHO | ECHONL);
+    changed = tcsetattr(fd, TCSAFLUSH, &quiet) == 0;
+    if (!changed) {
+      close(fd);
+      return false;
+    }
+  }
+  // Keep Ctrl-C from leaving the terminal silent.
+  sigset_t block, previous;
+  sigemptyset(&block);
+  for (int s : {SIGINT, SIGQUIT, SIGTSTP, SIGTERM, SIGHUP})
+    sigaddset(&block, s);
+  sigprocmask(SIG_BLOCK, &block, &previous);
+  auto ignored = write(fd, prompt, strlen(prompt));
+  (void)ignored;
+  size_t n = 0;
+  bool ok = false;
+  for (;;) {
+    char c;
+    auto r = read(fd, &c, 1);
+    if (r < 0 && errno == EINTR)
+      continue;
+    if (r <= 0)
+      break;
+    if (c == '\n' || c == '\r') {
+      ok = true;
+      break;
+    }
+    if (n + 1 < size)
+      out[n++] = c;
+  }
+  out[n] = 0;
+  if (changed) {
+    tcsetattr(fd, TCSAFLUSH, &saved);
+    ignored = write(fd, "\n", 1);
+  }
+  sigprocmask(SIG_SETMASK, &previous, nullptr);
+  close(fd);
+  return ok;
+}
+#endif
 struct Input {
   std::array<char, 514> bytes{};
   Input(const Input &) = delete;
   explicit Input(const char *prompt, bool echo = false) {
-    if (!readpassphrase(prompt, bytes.data(), bytes.size(),
-                        RPP_REQUIRE_TTY |
-                            (echo ? RPP_ECHO_ON : RPP_ECHO_OFF))) {
+    if (!readSecret(prompt, bytes.data(), bytes.size(), echo)) {
       wipe(bytes.data(), bytes.size());
       requireValid(false);
     }

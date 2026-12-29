@@ -242,7 +242,7 @@ void ownerLoop(bool signedMode) {
       verifier = make_unique<owner::Verifier>(line);
     }
     while (getline(cin, line)) {
-      if (line.size() > 330)
+      if (line.size() > owner::signatureHexLimit + 170)
         break;
       cout << ownerResponse(line, verifier.get()) << endl;
       if (!cout)

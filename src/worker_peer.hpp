@@ -1,7 +1,9 @@
 #pragma once
 #include "ipc.hpp"
+#ifdef __APPLE__
 #include <Security/Security.h>
 #include <bsm/audit.h>
+#endif
 
 namespace ipc {
 inline bool validHash(std::string_view digest) {
@@ -9,6 +11,7 @@ inline bool validHash(std::string_view digest) {
          digest.find_first_not_of("0123456789abcdef") == digest.npos;
 }
 
+#ifdef __APPLE__
 // Validate the connected process before sending even the MCP initialization.
 // Do not resolve a reusable PID or ask the server to identify its own build.
 inline bool workerCode(int fd, std::string_view digest) {
@@ -53,6 +56,12 @@ inline bool workerCode(int fd, std::string_view digest) {
   CFRelease(peer);
   return valid;
 }
+#else
+// Linux has no code-signing identity for a socket peer (/proc/PID/exe can be
+// changed by the process itself), so a pinned build hash cannot be checked.
+// Refuse instead of silently ignoring it; the worker's UID is the check.
+inline bool workerCode(int, std::string_view) { return false; }
+#endif
 enum class Connection { ready, unavailable, rejected };
 inline Connection connectWorker(int fd, const sockaddr_un &addr, uid_t service,
                                 std::string_view digest) {

@@ -23,7 +23,7 @@ For a pilot upload, call `stage_file` on the chosen alias. Supply the same basen
 
 ## Verify the worker build
 
-Both clients reject a symlink at the socket and check the connected user. To also require an exact worker build, append `--worker-cdhash` and its 40 lowercase hexadecimal digits after any `--service-uid UID` pair. In the CLI put these options before the command. The bridge repeats the check on every reconnect before sending the handshake. It exits on an identity mismatch. Without the hash, a different process running as the same user can still answer.
+Both clients reject a symlink at the socket and check the connected user. To also require an exact worker build, append `--worker-cdhash` and its 40 lowercase hexadecimal digits after any `--service-uid UID` pair. In the CLI put these options before the command. The bridge repeats the check on every reconnect before sending the handshake. It exits on an identity mismatch. Without the hash, a different process running as the same user can still answer. Linux has no code-signing identity for another process, so there both clients refuse `--worker-cdhash`; run the worker as its own user, as the [Linux setup](setup-linux.md) does, and the user check is the identity.
 
 For a same-user simulation, obtain the CDHash once from a trusted release. In fish, with the synthetic daemon running, use the following commands.
 

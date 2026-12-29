@@ -104,7 +104,7 @@ Host checks use disposable configuration and synthetic chats. A loopback server 
 
 Each enabled scope currently has an in-memory SQLite projection. Literal search uses FTS5 trigrams for queries of three or more Unicode code points and substring matching for shorter input. Results are ordered by descending message ID. Pass the returned opaque cursor with the same query, chat and limit to request another page. A change invalidates outstanding cursors. Pages expire after two minutes and each scope retains at most 128 cursor records. The single-page cache is capped at 64 KiB per scope. The native reader accepts a 1–31 day window based on the original send date. Each projection keeps at most 1,024 message IDs, including deletion and exclusion markers. Expiry invalidates cached responses and cursors before reads and runs during idle polling. This limit covers the in-memory projection only. It does not guarantee secure erasure, limit the TDLib session store or recover source gaps.
 
-The separate native build requires Apple development tools including gperf and Homebrew OpenSSL 3. From the project root in fish, run
+On macOS the separate native build requires Apple development tools including gperf and Homebrew OpenSSL 3. On Linux it uses the distribution's OpenSSL 3 and the packages in the [Linux setup guide](setup-linux.md#1-build); the same `check.sh` and `native/build.sh` run there, with the `tgairlock-owner` terminal standing in for the Swift owner fixture. [linux/Dockerfile](../linux/Dockerfile) is a ready build and test image, and [linux/install-test](../linux/install-test/) runs `script/linux/install.sh` and the hardened unit under systemd. From the project root in fish, run
 
 ```fish
 uv run --no-project --with ninja sh native/build.sh

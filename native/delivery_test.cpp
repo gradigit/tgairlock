@@ -1,3 +1,4 @@
+#include "platform.hpp"
 #include "account_delivery.hpp"
 #include "photo_fixture.hpp"
 #include "test_preflight.hpp"
@@ -223,7 +224,7 @@ int main(int argc, char **argv, char **env) {
   validateAccountDelivery();
   validateCollector();
   validatePreflight();
-  char root[] = "/private/tmp/tgairlock-delivery-XXXXXX";
+  char root[] = TG_TMP "/tgairlock-delivery-XXXXXX";
   CHECK(mkdtemp(root));
   namespace fs = std::filesystem;
   char *args[] = {argv[0], root, nullptr};

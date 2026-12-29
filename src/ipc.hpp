@@ -14,6 +14,7 @@
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include "platform.hpp"
 
 namespace ipc {
 constexpr size_t limit = 1 << 20;
@@ -230,8 +231,7 @@ inline std::optional<uid_t> parseUid(std::string_view value) {
 }
 inline bool peerIs(int fd, uid_t expected) {
   uid_t uid;
-  gid_t gid;
-  return getpeereid(fd, &uid, &gid) == 0 && uid == expected;
+  return platform::peerUid(fd, uid) && uid == expected;
 }
 inline std::optional<sockaddr_un> address(std::string path) {
   sockaddr_un a{};

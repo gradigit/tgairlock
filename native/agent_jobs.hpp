@@ -1,4 +1,5 @@
 #pragma once
+#include "platform.hpp"
 #include "broker.hpp"
 #include "projection.hpp"
 #include "quote.hpp"
@@ -485,7 +486,7 @@ public:
     if (folder.path.empty())
       return fail("no media folder in this mode");
     unsigned char rnd[8];
-    arc4random_buf(rnd, sizeof rnd);
+    platform::randomBytes(rnd, sizeof rnd);
     std::string prefix;
     for (auto b : rnd)
       prefix += "0123456789abcdef"[b >> 4],

@@ -1,4 +1,5 @@
 """No network, credentials or external messages. Same executable as test-DC mode."""
+from platform_support import add_acl, clear_acl
 import base64
 import hashlib
 from pathlib import Path
@@ -548,11 +549,11 @@ def exercise(case):
                     assert status()=="cancelled"
                 if case=="media_acl":
                     # Simulate permission drift after approval but before staging.
-                    subprocess.run(["/bin/chmod","+a","everyone deny writeextattr",staging],check=True)
+                    add_acl(staging)
                 event({"deny_photo":"j","deny_document":"q","paid":"p","mismatch":"m","premium":"b","paid_reaction":"c","no_right":"f"}.get(
                     case,"i" if photo else "o" if media else "a" if react else "r" if reply else "k"))
                 if case=="media_acl":
-                    subprocess.run(["/bin/chmod","-N",staging],check=True)
+                    clear_acl(staging)
                     assert status()=="failed",status()
                 if case in ("success","reply","reaction","photo","document","media_timeout","media_crash","media_close","direct_reply","direct_photo"):
                     if media:

@@ -1,4 +1,5 @@
 """Two separate unprivileged terminals, synthetic reader data only."""
+from platform_support import TMP
 import argparse
 from datetime import datetime
 import json
@@ -14,7 +15,7 @@ from e2e import call, child, send
 
 
 def worker(agent_uid, log):
-    with tempfile.TemporaryDirectory(dir="/private/tmp") as folder:
+    with tempfile.TemporaryDirectory(dir=TMP) as folder:
         root = Path(folder)
         os.chown(root, -1, os.getegid())
         root.chmod(0o710)

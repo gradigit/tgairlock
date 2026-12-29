@@ -1,4 +1,5 @@
 """Exercise foreground-only operator input with generated markers, without TDLib."""
+from platform_support import add_acl, clear_acl
 import os, sys, pty, select, signal, subprocess, tempfile, termios, time
 from pathlib import Path
 
@@ -198,11 +199,11 @@ with tempfile.TemporaryDirectory(dir="/tmp") as folder:
     link.symlink_to(path)
     check(link,valid[:5],1)
     for item in (path,path/".tgairlock-test-v1"):
-        subprocess.run(["chmod","+a","everyone deny writeextattr",item],check=True)
+        add_acl(item)
         try:
             check(path,valid[:5],1)
         finally:
-            subprocess.run(["chmod","-N",item],check=True)
+            clear_acl(item)
     path.chmod(0o750)
     check(path,valid[:5],1)
     for mode in ("--test-dc","--test-dc-check","--test-dc-list","--prod-list","--prod","--prod-send-list"):

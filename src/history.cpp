@@ -1,3 +1,4 @@
+#include "platform.hpp"
 #include "history.hpp"
 #include <algorithm>
 #include <condition_variable>
@@ -385,7 +386,7 @@ History::read(Scope scope, std::optional<std::string_view> query,
     throw std::runtime_error("read history");
   if (rc == SQLITE_ROW) {
     unsigned char bytes[16];
-    arc4random_buf(bytes, sizeof bytes);
+    platform::randomBytes(bytes, sizeof bytes);
     std::string token;
     constexpr char hex[] = "0123456789abcdef";
     for (auto b : bytes) {

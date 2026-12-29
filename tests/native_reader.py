@@ -1,4 +1,5 @@
 """Actual native reader process, offline typed TDLib events, real MCP bridge."""
+from platform_support import add_acl, clear_acl
 import tempfile
 from e2e import child, send, call, RAW
 import signal, time, os, subprocess
@@ -230,11 +231,11 @@ def isolated():
         reject(other,1)
         os.chown(root,-1,os.getegid())
         os.chmod(root,0o710)
-        subprocess.run(["chmod","+a","everyone deny writeextattr",root],check=True)
+        add_acl(root)
         try:
             reject(other,1)
         finally:
-            subprocess.run(["chmod","-N",root],check=True)
+            clear_acl(root)
         with child(*args,other) as server:
             assert server.stdout.readline()=="ready\n"
             assert Path(path).stat().st_mode&0o777==0o660

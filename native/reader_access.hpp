@@ -1,4 +1,5 @@
 #pragma once
+#include "platform.hpp"
 #include "digest.hpp"
 #include "login.hpp"
 #include <sys/file.h>
@@ -29,7 +30,7 @@ class ReaderAccess {
     auto data = record();
     login::requireValid(
         pwrite(fd, data.data(), data.size(), 0) == ssize_t(data.size()) &&
-        fcntl(fd, F_FULLFSYNC) == 0 && validFile() && readRecord() == data);
+        platform::fullSync(fd) && validFile() && readRecord() == data);
   }
 
 public:
