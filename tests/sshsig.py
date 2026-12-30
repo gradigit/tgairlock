@@ -71,9 +71,10 @@ with tempfile.TemporaryDirectory() as root:
 
     # Security keys: touch required by default. Needs OpenSSH's software
     # authenticator, installed in linux/Dockerfile; skipped elsewhere.
-    if not os.path.exists(provider):
+    sk_kinds = ("ecdsa-sk", "ed25519-sk") if os.path.exists(provider) else ()
+    if not sk_kinds:
         print(f"SKIPPED security-key cases: {provider} not installed (see linux/Dockerfile)")
-    for kind in (("ecdsa-sk", "ed25519-sk") if os.path.exists(provider) else ()):
+    for kind in sk_kinds:
         k = keygen("sk-" + kind, "-t", kind, "-w", provider)
         pub, sig = blob_hex(f"{k}.pub"), sign(k)
         assert verify(pub, msg, sig), kind

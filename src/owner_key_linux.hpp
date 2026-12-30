@@ -14,6 +14,7 @@
 //           check at all. Only for owners who sign on another machine.
 // A signature is the hex of the binary sshsig blob.
 #include "digest.hpp"
+#include "owner_payload.hpp"
 #include "platform.hpp"
 #include <cstdint>
 #include <memory>
@@ -170,12 +171,26 @@ inline std::string digest(const EVP_MD *md, std::string_view m) {
   return std::string(reinterpret_cast<char *>(out), n);
 }
 
+// The bytes an SSHSIG signature covers (PROTOCOL.sshsig), for signing and
+// verifying alike.
+inline std::string signedData(std::string_view reserved,
+                              std::string_view hashName, const EVP_MD *md,
+                              std::string_view message) {
+  std::string data = "SSHSIG";
+  putString(data, sshNamespace);
+  putString(data, reserved);
+  putString(data, hashName);
+  putString(data, digest(md, message));
+  return data;
+}
+
 // A pinned owner key: its public key blob and what a signature must prove.
 struct Key {
   std::string blob, type;
   bool security = false, userVerified = false;
   Pkey pkey{nullptr, EVP_PKEY_free};
   std::string application;
+  bool ed = false; // Ed25519; otherwise ECDSA P-256
   explicit Key(std::string_view encoded) {
     bool weak = encoded.starts_with("weak-");
     userVerified = encoded.starts_with("uv-");
@@ -193,6 +208,7 @@ struct Key {
       throw Fail();
     }
     security = type.starts_with("sk-");
+    ed = type.ends_with("ed25519") || type.ends_with("ed25519@openssh.com");
     if (security)
       application = std::string(r.string());
     r.end();
@@ -214,63 +230,46 @@ struct Key {
                            : hashName == "sha256" ? EVP_sha256()
                                                   : nullptr;
     need(hashMd != nullptr);
-    std::string data = "SSHSIG";
-    putString(data, sshNamespace);
-    putString(data, reserved);
-    putString(data, hashName);
-    putString(data, digest(hashMd, message));
+    auto msg = signedData(reserved, hashName, hashMd, message);
     Reader s{sig};
     need(s.string() == type);
     auto value = s.string();
-    if (!security) {
-      s.end();
-      if (type == "ssh-ed25519")
-        return value.size() == 64 &&
-               verifyRaw(pkey.get(), nullptr, value, data);
-      return verifyRaw(pkey.get(), EVP_sha256(), ecdsaDer(value), data);
+    if (security) {
+      auto flags = s.byte();
+      auto counter = s.raw(4);
+      // 0x01: the user touched the key. 0x04: the user was verified.
+      if (!(flags & 0x01) || (userVerified && !(flags & 0x04)))
+        return false;
+      // The authenticator signs these, not the SSHSIG data itself.
+      std::string bytes = digest(EVP_sha256(), application);
+      bytes.push_back(char(flags));
+      bytes += counter;
+      bytes += digest(EVP_sha256(), msg);
+      msg = std::move(bytes);
     }
-    auto flags = s.byte();
-    auto counter = s.raw(4);
     s.end();
-    // 0x01: the user touched the key. 0x04: the user was verified.
-    if (!(flags & 0x01) || (userVerified && !(flags & 0x04)))
+    return ed ? value.size() == 64 && verifyRaw(pkey.get(), nullptr, value, msg)
+              : verifyRaw(pkey.get(), EVP_sha256(), ecdsaDer(value), msg);
+  }
+  // A hex signature over `message`; false on any malformed input.
+  bool check(std::string_view sigHex, std::string_view message) const noexcept {
+    try {
+      return verify(unhex(sigHex, signatureHexLimit), message);
+    } catch (const std::exception &) {
       return false;
-    std::string signedBytes = digest(EVP_sha256(), application);
-    signedBytes.push_back(char(flags));
-    signedBytes += counter;
-    signedBytes += digest(EVP_sha256(), data);
-    if (type == "sk-ssh-ed25519@openssh.com")
-      return value.size() == 64 &&
-             verifyRaw(pkey.get(), nullptr, value, signedBytes);
-    return verifyRaw(pkey.get(), EVP_sha256(), ecdsaDer(value), signedBytes);
+    }
   }
 };
 } // namespace ssh
 
-inline std::string payload(std::string_view nonce, std::string_view command) {
-  if (nonce.size() != 64 ||
-      nonce.find_first_not_of("0123456789abcdef") != nonce.npos ||
-      command.empty() || command.size() > 65000 || // multi-chat roster adds
-      command.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz -_") !=
-          command.npos)
-    throw std::runtime_error("Invalid owner request");
-  return "tgk.owner.v1\n" + std::string(nonce) + "\n" +
-         std::string(command);
-}
-inline std::string rotationPayload(std::string_view pub) {
-  return "tgk.owner.rotate.v1\n" + std::string(pub);
-}
 inline bool verifyWith(std::string_view key, std::string_view message,
                        std::string_view signature) {
   try {
-    ssh::Key k(key);
-    return k.verify(ssh::unhex(signature, signatureHexLimit), message);
-  } catch (const std::exception &) {
+    return ssh::Key(key).check(signature, message);
+  } catch (const std::exception &) { // an unusable pinned key
     return false;
   }
 }
-// Key rotation: the new key proves possession by signing its own public
-// key. The owner authorizes the change separately with the current key.
 inline bool verifyRotation(std::string_view pub, std::string_view signature) {
   return verifyWith(pub, rotationPayload(pub), signature);
 }
@@ -294,9 +293,8 @@ public:
     if (value.empty() || now < issued || now - issued >= 60)
       return false;
     try {
-      return key.verify(ssh::unhex(signature, signatureHexLimit),
-                        payload(value, command));
-    } catch (const std::exception &) {
+      return key.check(signature, payload(value, command));
+    } catch (const std::exception &) { // a command outside the grammar
       return false;
     }
   }
@@ -328,11 +326,7 @@ inline std::string encodePublic(EVP_PKEY *key) {
   return "weak-" + ssh::hex(softwareBlob(key));
 }
 inline std::string signMessage(EVP_PKEY *key, std::string_view message) {
-  std::string data = "SSHSIG";
-  ssh::putString(data, sshNamespace);
-  ssh::putString(data, "");
-  ssh::putString(data, "sha512");
-  ssh::putString(data, ssh::digest(EVP_sha512(), message));
+  auto data = ssh::signedData("", "sha512", EVP_sha512(), message);
   std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> c(EVP_MD_CTX_new(),
                                                             EVP_MD_CTX_free);
   size_t n = 0;

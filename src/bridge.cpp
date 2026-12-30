@@ -7,7 +7,7 @@ int main(int argc, char **argv) {
   std::string_view digest;
   if (argc >= 4 && std::string_view(argv[argc - 2]) == "--worker-cdhash") {
     digest = argv[argc - 1];
-    if (!ipc::validHash(digest))
+    if (!ipc::canPinBuild || !ipc::validHash(digest))
       return 2;
     argc -= 2;
   }

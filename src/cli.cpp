@@ -265,7 +265,7 @@ int run(int argc, char **argv) {
   }
   string_view workerHash;
   if (v.front() == "--worker-cdhash") {
-    if (v.size() < 3 || !ipc::validHash(v[1]))
+    if (!ipc::canPinBuild || v.size() < 3 || !ipc::validHash(v[1]))
       throw Usage{};
     workerHash = v[1];
     v.erase(v.begin(), v.begin() + 2);

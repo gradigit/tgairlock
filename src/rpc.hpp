@@ -280,7 +280,8 @@ int acceptClients(int fd, uid_t allowed = geteuid(), uid_t second = 0) {
     static atomic<bool> warned{};
     int got = 0;
     socklen_t size = sizeof got;
-    if (!getsockopt(peer, SOL_SOCKET, SO_SNDBUF, &got, &size) &&
+    if (!warned.load() &&
+        !getsockopt(peer, SOL_SOCKET, SO_SNDBUF, &got, &size) &&
         got < buffer && !warned.exchange(true))
       cerr << "Socket send buffer is " << got << " bytes, below " << buffer
            << "; large replies may fail on a busy machine. Raise "

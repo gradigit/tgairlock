@@ -1,11 +1,12 @@
 """Derive the expected hash from a trusted QA build before starting a client."""
 import re
-import sys
 import subprocess
+
+from platform_support import MAC
 
 
 def worker_pin(worker):
-    if sys.platform != "darwin":
+    if not MAC:
         return []  # Linux: the worker is identified by its UID only
     subprocess.run(["/usr/bin/codesign","--verify","--strict",worker],check=True,timeout=5)
     info = subprocess.run(["/usr/bin/codesign","-dvvv",worker],capture_output=True,

@@ -69,8 +69,9 @@ with tempfile.TemporaryDirectory(dir="/tmp") as root:
             assert run(binary,*prefix,alias,*command).returncode==1
             for invalid in ("","a"*39,"X"*40,"a"*41):
                 assert run(binary,*prefix,path,pin[0],invalid,*command).returncode==2
-            assert run(binary,*prefix,path,pin[0],"0"*40,*command).returncode==1
-            assert run(binary,*prefix,path,"--service-uid",uid,*pin,*command).returncode==(0 if MAC else 1)
+            # Linux refuses build pins as a usage error (exit 2).
+            assert run(binary,*prefix,path,pin[0],"0"*40,*command).returncode==(1 if MAC else 2)
+            assert run(binary,*prefix,path,"--service-uid",uid,*pin,*command).returncode==(0 if MAC else 2)
         if not MAC:
             # On Linux the worker is identified by its UID only; a same-user
             # impostor cannot be told apart, so run the worker as its own user.

@@ -41,10 +41,22 @@ with tempfile.TemporaryDirectory(dir="/tmp") as folder:
     # by its UID only: a socket not owned by the expected worker user is
     # refused before connecting (real installs run the worker as its own user).
     fake = folder + "/fake"
-    if not MAC:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-            listener.bind(fake+".owner")
-            listener.listen()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(fake+".owner")
+        listener.listen()
+        if MAC:
+            listener.settimeout(4)
+            with child(binary,"list","--attach-simulation",fake,key) as client:
+                conn,_=listener.accept()
+                with conn:
+                    conn.settimeout(4)
+                    try:
+                        conn.sendall(struct.pack(">I",64)+b"a"*64)
+                        assert conn.recv(1)==b""
+                    except (ConnectionResetError,BrokenPipeError):
+                        pass
+                assert client.wait(timeout=4)==1
+        else:
             listener.settimeout(1)
             run("list","--attach-simulation",fake,key,str(os.geteuid()+1),ok=False)
             try:
@@ -52,21 +64,6 @@ with tempfile.TemporaryDirectory(dir="/tmp") as folder:
                 raise AssertionError("connected to a socket of the wrong user")
             except socket.timeout:
                 pass
-    if MAC:
-     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-        listener.bind(fake+".owner")
-        listener.listen()
-        listener.settimeout(4)
-        with child(binary,"list","--attach-simulation",fake,key) as client:
-            conn,_=listener.accept()
-            with conn:
-                conn.settimeout(4)
-                try:
-                    conn.sendall(struct.pack(">I",64)+b"a"*64)
-                    assert conn.recv(1)==b""
-                except (ConnectionResetError,BrokenPipeError):
-                    pass
-            assert client.wait(timeout=4)==1
     # The same daemon name and protocol from a different build must fail too.
     debug = "build/debug/tgkd"
     if MAC and os.path.isfile(debug):

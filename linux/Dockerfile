@@ -1,6 +1,7 @@
 # Linux development and test image for tgk (Ubuntu 24.04).
 #   docker build -t tgk-linux-dev linux
-#   docker run --rm --user 1000:1000 -v "$PWD:/src" -w /src tgk-linux-dev sh linux/check.sh
+#   docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src tgk-linux-dev \
+#     sh -c "sh check.sh && sh native/build.sh"
 FROM ubuntu:24.04 AS base
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       build-essential cmake ninja-build gperf zlib1g-dev libssl-dev \

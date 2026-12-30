@@ -1,4 +1,5 @@
 #pragma once
+#include "owner_payload.hpp"
 #include <Security/Security.h>
 #include <stdexcept>
 #include <string>
@@ -88,15 +89,6 @@ inline std::string encodePublic(SecKeyRef key) {
   Ref bytes(SecKeyCopyExternalRepresentation(pub.get(), nullptr));
   return hex(bytes.get());
 }
-inline std::string payload(std::string_view nonce, std::string_view command) {
-  if (nonce.size() != 64 ||
-      nonce.find_first_not_of("0123456789abcdef") != nonce.npos ||
-      command.empty() || command.size() > 65000 || // multi-chat roster adds
-      command.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz -_") !=
-          command.npos)
-    throw std::runtime_error("Invalid owner request");
-  return "tgk.owner.v1\n" + std::string(nonce) + "\n" + std::string(command);
-}
 inline std::string sign(SecKeyRef key, std::string_view nonce,
                         std::string_view command) {
   auto msg = cfBytes(payload(nonce, command));
@@ -104,11 +96,6 @@ inline std::string sign(SecKeyRef key, std::string_view nonce,
                                 kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
                                 msg.get(), nullptr));
   return hex(sig.get());
-}
-// Key rotation: the new key proves possession by signing its own public
-// key. The owner authorizes the change separately with the current key.
-inline std::string rotationPayload(std::string_view pub) {
-  return "tgk.owner.rotate.v1\n" + std::string(pub);
 }
 inline bool verifyRotation(std::string_view pub, std::string_view signature) {
   try {
