@@ -208,6 +208,14 @@ int main() {
     CHECK(paged.update(support, 31, 7, {})); // deleted
     CHECK(!paged.read(support, {}, 1, next));
     CHECK(!paged.read(support, {}, 3)->contains("alpha two"));
+    // A check after a restart may change a message an agent is paging
+    // through: its cursor stays valid and the first page shows the change.
+    first = *paged.read(support, {}, 1);
+    next = first.substr(first.find("cursor") + 9, 32);
+    CHECK(paged.update(support, 32, 8, "alpha three checked", 0, {}, true));
+    CHECK(paged.read(support, {}, 1)->contains("alpha three checked"));
+    auto kept = paged.read(support, {}, 1, next);
+    CHECK(kept && kept->contains("alpha one"));
   }
   History bounded(rules, 10, 3, [] { return now; });
   CHECK(bounded.update(support, 12, 1, "old BTC", 91));

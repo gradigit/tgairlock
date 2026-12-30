@@ -565,8 +565,11 @@ public:
 private:
   std::vector<Batch> batches;
   Apply apply;
-  size_t waiting = 0, dropped = 0;
+  size_t waiting = 0, dropped = 0, next = 0;
   bool failed = false;
+  // At most this many batches in flight: a search across many chats must
+  // not burst requests at Telegram.
+  static constexpr size_t inFlight = 4;
 
 public:
   // `ids`: chat alias -> (chat ID, message IDs).
@@ -581,15 +584,19 @@ public:
             {alias, chat,
              {list.begin() + i, list.begin() + std::min(list.size(), i + 100)}});
   }
+  void sendNext(const Send &send) {
+    auto i = next++;
+    send(i, api::make_object<api::getMessages>(
+                batches[i].chat, std::vector<api::int53>(batches[i].ids)));
+  }
   void start(const Send &send) override {
     waiting = batches.size();
-    for (size_t i = 0; i < batches.size(); ++i)
-      send(i, api::make_object<api::getMessages>(
-                  batches[i].chat, std::vector<api::int53>(batches[i].ids)));
+    while (next < batches.size() && next < inFlight)
+      sendNext(send);
     if (!waiting)
       result = "{\"dropped\":0}";
   }
-  bool reply(size_t tag, const api::Object &o, const Send &) override {
+  bool reply(size_t tag, const api::Object &o, const Send &send) override {
     if (tag >= batches.size())
       return false;
     if (o.get_id() != api::messages::ID)
@@ -598,8 +605,11 @@ public:
       dropped += *n;
     else
       failed = true;
-    if (--waiting)
+    if (--waiting) {
+      if (next < batches.size())
+        sendNext(send);
       return false;
+    }
     result = failed ? std::string()
                     : "{\"dropped\":" + std::to_string(dropped) + "}";
     return true;

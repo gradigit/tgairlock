@@ -4,7 +4,9 @@
 // 5 got new messages while the worker was down, and in 5 the newest message
 // is a service message (a join), stored without text. 11 more (chats 10..20)
 // have 5,000 messages of history, of which an earlier run saved only the
-// newest page (it stopped before the window was loaded), as live. Uses only Feed's public
+// newest page (it stopped before the window was loaded). And 11 (chats
+// 21..31) have no message with text at all (service messages only), like
+// the exchange support chats seen live. Uses only Feed's public
 // API, so the same file builds against the previous feed.hpp (A) and the
 // current one (B).
 #include "feed.hpp"
@@ -21,6 +23,10 @@ bool isDeep(api::int53 chat) {
   int i = int(-chat - 100);
   return i >= deepFrom && i < deepTo;
 }
+bool isTextless(api::int53 chat) {
+  int i = int(-chat - 100);
+  return i >= 21 && i < 32;
+}
 constexpr api::int53 top = 1000; // newest saved message id per chat
 Rules rulesFor(int i) {
   return Rules{1, {1, 2, Kind::group, Id(100 + i), 0, 1}, Mode::read_only};
@@ -35,7 +41,7 @@ api::object_ptr<api::message> message(api::int53 chat, api::int53 id) {
   m->id_ = id;
   m->date_ = int32_t(History::unixSeconds()) - 1000 + int32_t(id % 1000);
   m->can_be_saved_ = true;
-  if (hasService(chat) && id == top + 1) {
+  if ((hasService(chat) && id == top + 1) || isTextless(chat)) {
     m->content_ = api::make_object<api::messageChatJoinByLink>();
     return m;
   }

@@ -413,14 +413,15 @@ public:
   // Telegram no longer has it: drop it from the saved history.
   void dropMissing(Id message, Id seq) {
     supplied.insert(message);
-    history.update(scope, message, seq, {});
+    history.update(scope, message, seq, {}, 0, {}, true);
   }
   Id oldestCached() { return history.oldest(); }
   Id latest(Scope actor) { return history.latest(actor); }
   bool saved() const { return history.saved(); }
   Id previousTop() const { return history.previousTop(); }
-  Id previousBottom() const { return history.previousBottom(); }
+  Id previousBottom() { return history.previousBottom(); }
   Id previousNewest() const { return history.previousNewest(); }
+  Id previousOldest() const { return history.previousOldest(); }
   bool loadedTo(Id cutoff) { return history.loadedTo(cutoff); }
   void markLoaded(Id cutoff) { history.markLoaded(cutoff); }
   void markAgent(Id message) { history.markAgent(message); }
@@ -434,7 +435,8 @@ public:
   auto render(Scope actor, const SearchOptions &o, const std::vector<Id> &ids) {
     return history.render(actor, o, ids);
   }
-  bool ingest(const api::message &m, Id seq) {
+  // `checked`: Telegram's answer to an ID check (see History::update).
+  bool ingest(const api::message &m, Id seq, bool checked = false) {
     if (m.chat_id_ != chat || m.id_ <= 0)
       return false;
     // Only messages from before this run can need a check; newer ones are
@@ -449,7 +451,7 @@ public:
       extra = meta(m, readable->second, chat, names);
     }
     return history.update(scope, m.id_, seq, text,
-                          m.date_ > 0 ? Id(m.date_) : 0, extra);
+                          m.date_ > 0 ? Id(m.date_) : 0, extra, checked);
   }
   // Edits with partial metadata must be re-fetched before release.
   void apply(const api::Update &u, Id seq) {

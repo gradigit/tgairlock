@@ -125,6 +125,7 @@ History::History(Rules r, Id ttl, unsigned rows, Id (*clock)(),
  CREATE INDEX IF NOT EXISTS expiry ON m(expires) WHERE expires IS NOT NULL;
  CREATE INDEX IF NOT EXISTS byseq ON m(seq);
  CREATE TABLE IF NOT EXISTS loaded(id INTEGER PRIMARY KEY CHECK(id=1),cutoff INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS applied(id INTEGER PRIMARY KEY CHECK(id=1),lifetime INTEGER NOT NULL);
  CREATE VIRTUAL TABLE IF NOT EXISTS ft USING fts5(body,extra,tokenize='trigram');
  CREATE TRIGGER IF NOT EXISTS add_message AFTER INSERT ON m WHEN new.body IS NOT NULL BEGIN
  INSERT INTO ft(rowid,body,extra) VALUES(new.id,new.body,coalesce(json_extract(new.meta,'$.file_name'),'')||' '||coalesce(json_extract(new.meta,'$.sender'),'')); END;
@@ -155,9 +156,16 @@ History::History(Rules r, Id ttl, unsigned rows, Id (*clock)(),
                                              : Id(0);
     };
     top = one("SELECT id FROM m WHERE body IS NOT NULL ORDER BY id DESC LIMIT 1");
-    bottom = one("SELECT id FROM m WHERE body IS NOT NULL ORDER BY id LIMIT 1");
     seqBase = one("SELECT coalesce(max(seq),0) FROM m");
     newest = one("SELECT coalesce(max(id),0) FROM m");
+    lowest = one("SELECT coalesce(min(id),0) FROM m");
+    // Expiry depends only on the window: re-date only when it changed since
+    // the last open (that update reads every row).
+    if (one("SELECT coalesce((SELECT lifetime FROM applied WHERE id=1),-1)") ==
+        Id(lifetime)) {
+      nextExpiry = 0; // purge on first use
+      return;
+    }
   }
   // Touch only rows whose expiry changes (a window change), and never the
   // search index: re-indexing a large saved store on every open stalled the
@@ -173,7 +181,28 @@ History::History(Rules r, Id ttl, unsigned rows, Id (*clock)(),
     revoke();
     throw std::runtime_error("history expiry");
   }
+  Statement mark(db, "INSERT INTO applied VALUES(1,?) ON CONFLICT(id) DO "
+                     "UPDATE SET lifetime=excluded.lifetime");
+  mark.integer(1, lifetime);
+  if (sqlite3_step(mark.s) != SQLITE_DONE) {
+    revoke();
+    throw std::runtime_error("history expiry mark");
+  }
   nextExpiry = 0; // purge on first use
+}
+// Lowest readable ID stored before this run. Computed on first use: it
+// walks past rows without text (expired or deleted) from the bottom.
+Id History::previousBottom() {
+  std::lock_guard guard(mutex);
+  if (!bottomKnown && db && !file.empty()) {
+    Statement q(db, "SELECT id FROM m WHERE body IS NOT NULL AND id<=? "
+                    "ORDER BY id LIMIT 1");
+    q.integer(1, top);
+    bottom = sqlite3_step(q.s) == SQLITE_ROW ? Id(sqlite3_column_int64(q.s, 0))
+                                              : 0;
+    bottomKnown = true;
+  }
+  return bottom;
 }
 bool History::loadedTo(Id cutoff) {
   std::lock_guard guard(mutex);
@@ -282,7 +311,7 @@ void History::trimLocked() {
 }
 bool History::update(Scope scope, Id message, Id seq,
                      std::optional<std::string_view> body, Id sent,
-                     std::string_view meta) {
+                     std::string_view meta, bool keepCursors) {
   std::lock_guard guard(mutex);
   if (!authorized(scope) || message <= floorId || !seq || message > INT64_MAX ||
       seq > INT64_MAX - seqBase)
@@ -340,7 +369,11 @@ bool History::update(Scope scope, Id message, Id seq,
     return false;
   if (unchanged)
     return true;
-  invalidate();
+  if (keepCursors) {
+    hot.clear(); // the cached first page holds content
+    hot_limit = 0;
+  } else
+    invalidate();
   if (body && lifetime)
     nextExpiry = std::min(nextExpiry, sent + lifetime);
   trimLocked();

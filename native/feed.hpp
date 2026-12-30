@@ -149,8 +149,10 @@ private:
           .emplace_back(slot, std::move(request));
       return;
     }
-    if (kind == Read::history)
+    if (kind == Read::history) {
       ++historySent;
+      ++telemetry::historyRequests;
+    }
     if (kind == Read::chat || kind == Read::history)
       entries.at(slot).loadDeadline =
           lastPoll + (kind == Read::history ? historyMs : attemptMs);
@@ -319,7 +321,9 @@ private:
       }
       e.pages = 0;
       e.complete = false;
-      e.catchingUp = e.view->saved() && e.view->previousTop();
+      // Saved rows of any kind count: a chat whose saved messages all lack
+      // text (service, captionless media, protected) is saved too.
+      e.catchingUp = e.view->saved() && e.view->previousNewest();
       e.lastFrom = 0;
       if (!e.view->available()) {
         e.view.reset();
@@ -393,13 +397,14 @@ private:
         // No progress below the requested message: the chat start.
         if (!e.catchingUp && e.lastFrom && oldest >= e.lastFrom)
           reachedEnd = true;
-        if (e.catchingUp && (reachedEnd || Id(oldest) <= e.view->previousTop())) {
+        if (e.catchingUp &&
+            (reachedEnd || Id(oldest) <= e.view->previousNewest())) {
           e.catchingUp = false;
           if (e.view->loadedTo(cutoff)) {
             e.complete = true;
             return;
           }
-          from = api::int53(e.view->previousBottom());
+          from = api::int53(e.view->previousOldest());
           reachedEnd = false;
         }
         if (reachedEnd) {
@@ -583,7 +588,7 @@ public:
         if (m && (m->chat_id_ != e.chat() || m->id_ != asked[i]))
           return std::nullopt;
         if (m && !removed(*m)) {
-          if (e.view->ingest(*m, ++serial))
+          if (e.view->ingest(*m, ++serial, true))
             ++refreshed;
         } else {
           // Missing on Telegram, or already known deleted: drop it.

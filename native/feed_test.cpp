@@ -370,6 +370,63 @@ static void checkMessagesJob() {
                "failed batch fails the check, passed"
             << std::endl;
 }
+// A chat whose saved messages all lack text (service messages, captionless
+// media, protected content) is saved too: readable at once after a restart,
+// with no history request when nothing newer exists.
+static void textlessSaved() {
+  char folder[] = "/tmp/tgk-feed-XXXXXX";
+  CHECK(mkdtemp(folder));
+  char real[PATH_MAX];
+  CHECK(realpath(folder, real));
+  auto path = std::string(real) + "/0.sqlite";
+  auto service = [](api::int53 id) {
+    auto m = api::make_object<api::message>();
+    m->chat_id_ = -3;
+    m->id_ = id;
+    m->date_ = int32_t(History::unixSeconds()) - 100;
+    m->topic_id_ = api::make_object<api::messageTopicForum>(4);
+    m->content_ = api::make_object<api::messageChatJoinByLink>();
+    return m;
+  };
+  for (int run = 0; run < 2; ++run) {
+    std::vector<Feed::Entry> entries;
+    entries.push_back({"quiet", rules, {}, false, 0});
+    std::map<Id, Feed::Request> requests;
+    Feed f(1, std::move(entries),
+           [&](Id id, Feed::Request r) { requests[id] = std::move(r); });
+    f.saveHistory([&](const Feed::Entry &) { return path; });
+    auto next = [&](int kind) {
+      CHECK(requests.size() == 1 && requests.begin()->second->get_id() == kind);
+      auto n = requests.extract(requests.begin());
+      return n.key();
+    };
+    f.receive(0, api::updateAuthorizationState(
+                     api::make_object<api::authorizationStateReady>()));
+    f.receive(0, api::updateConnectionState(
+                     api::make_object<api::connectionStateReady>()));
+    api::user me;
+    me.id_ = 1;
+    f.receive(next(api::getMe::ID), me);
+    api::chat c;
+    c.id_ = -3;
+    c.type_ = api::make_object<api::chatTypeSupergroup>();
+    c.last_message_ = service(6);
+    f.receive(next(api::getChat::ID), c);
+    if (run == 0) {
+      api::messages page;
+      page.messages_.push_back(service(6));
+      page.messages_.push_back(service(5));
+      f.receive(next(api::getChatHistory::ID), page);
+      f.receive(next(api::getChatHistory::ID), api::messages());
+    } else
+      CHECK(requests.empty()); // nothing asked of Telegram
+    CHECK(f.visible(f.scopes().front()));
+  }
+  History::removeFiles(path);
+  rmdir(real);
+  std::cout << "A saved chat without text is readable at once, passed"
+            << std::endl;
+}
 // History requests are paced: never more than two in flight, the rest wait
 // and go out as answers arrive.
 static void historyPacing() {
@@ -568,6 +625,7 @@ static void savedBackfill() {
 }
 int main() {
   checkMessagesJob();
+  textlessSaved();
   historyPacing();
   savedBackfill();
   repeatedSettings();

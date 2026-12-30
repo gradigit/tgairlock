@@ -1,4 +1,5 @@
 """Exercise the delivery barrier with a stalled synthetic client."""
+import errno
 import json
 import select
 import socket
@@ -76,12 +77,21 @@ def exercise():
                         stalled.sendall(request("tools/list", {}, 2) * 64)
                 except (BrokenPipeError, ConnectionResetError, TimeoutError):
                     pass
+                except OSError as e:
+                    # macOS may report a peer the worker already dropped
+                    # as "not connected" rather than a reset.
+                    if e.errno != errno.ENOTCONN:
+                        raise
                 closed = False
                 try:
                     while stalled.recv(1 << 20):
                         pass
                     closed = True
                 except ConnectionResetError:
+                    closed = True
+                except OSError as e:
+                    if e.errno != errno.ENOTCONN:
+                        raise
                     closed = True
                 assert closed, "the worker never dropped a client that does not read"
 
