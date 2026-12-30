@@ -362,6 +362,7 @@ static void savedBackfill() {
     c.type_ = api::make_object<api::chatTypeSupergroup>();
     f.receive(next(api::getChat::ID).first, c);
     std::vector<api::int53> offsets;
+    Id now = 0;
     for (auto &ids : pages) {
       if (requests.empty())
         break;
@@ -372,9 +373,29 @@ static void savedBackfill() {
         // Telegram refuses this page (rate limit): asked again 30 s later.
         f.receive(ticket, api::error(429, "Too Many Requests"));
         CHECK(requests.empty());
-        f.poll(29000);
+        f.poll(now + 29000);
         CHECK(requests.empty());
-        f.poll(30001);
+        f.poll(now += 30001);
+        continue;
+      }
+      if (ids == std::vector<api::int53>{-2}) {
+        // No answer (TDLib waiting out a rate limit): the chat stays
+        // readable and is not reloaded; the page is asked again later, and
+        // a late answer to the first request is then ignored.
+        // Poll every second, as the account loop does (a longer gap reads
+        // as a stalled loop and resynchronizes everything).
+        for (Id until = now + 120002; now < until;) {
+          f.poll(now += 1000);
+          if (requests.size())
+            break;
+          CHECK(f.visible(f.scopes().front()));
+        }
+        CHECK(now >= 120000 && requests.size() == 1 &&
+              requests.begin()->second->get_id() == api::getChatHistory::ID);
+        api::messages late;
+        late.messages_.push_back(message(20, "m20"));
+        f.receive(ticket, late);
+        CHECK(requests.size() == 1);
         continue;
       }
       api::messages page;
@@ -396,8 +417,8 @@ static void savedBackfill() {
   // Run 2: new messages 32, 31 arrived; the catch-up page reaches the stored
   // top (30), then loading resumes below the stored bottom (21) to the start;
   // a refused page is asked again.
-  auto [second, read2] = run({{32, 31, 30, 29}, {-1}, {20, 19}, {}});
-  CHECK(second == (V{0, 21, 21, 19}));
+  auto [second, read2] = run({{32, 31, 30, 29}, {-1}, {-2}, {20, 19}, {}});
+  CHECK(second == (V{0, 21, 21, 21, 19}));
   CHECK(read2.contains("m32") && read2.contains("m25") && read2.contains("m19"));
   // Run 3: everything is loaded; only the catch-up page is requested.
   auto [third, read3] = run({{33, 32}, {}}, true);
@@ -652,9 +673,13 @@ int main() {
   f.receive(lostChat, c);
   CHECK(requests.empty() && !e.view);
   f.receive(newChat, c);
+  // A first page gets 90 s (it may be waiting out a rate limit).
   auto lostPage = next(api::getChatHistory::ID);
-  for (int i = 0; i < 10; ++i)
+  for (int i = 0; i < 89; ++i) {
     f.poll(clock += 1000);
+    CHECK(requests.empty());
+  }
+  f.poll(clock += 1000);
   f.receive(lostPage, page);
   CHECK(!f.visible(e) && !e.view);
   f.receive(next(api::getChat::ID), c);

@@ -214,7 +214,8 @@ def multiple():
                 events("ax")
                 assert chats()==[]
                 events("W")
-                for _ in range(9):
+                # A lost first history page reloads that chat after 90 s.
+                for _ in range(89):
                     events("t")
                     assert chats()==[{"chat":"approved"},{"chat":"updates"}]
                     assert texts("updates")==["Topic three"]
