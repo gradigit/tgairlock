@@ -9,7 +9,8 @@
 #   AGENT_USER  separate user agents run as (recommended); without it
 #               agents connect as OWNER_USER
 # Set TGK_UV=1 if the key was enrolled with --uv (PIN or fingerprint
-# on every signature).
+# on every signature). An ordinary SSH key is refused unless TGK_WEAK=1:
+# it needs no touch, so programs running as you could approve with it.
 #
 # Afterwards, log in to Telegram once in a terminal (the script prints the
 # command), then start the service.
@@ -30,10 +31,12 @@ if [ -n "$agent_user" ]; then
   [ "$client_uid" != 0 ] && [ "$client_uid" != "$owner_uid" ] || {
     echo "AGENT_USER must be a separate, non-root user." >&2; exit 2; }
 fi
-uv=
-[ "${TGK_UV:-}" = 1 ] && uv=--uv
+opt=
+[ "${TGK_UV:-}" = 1 ] && opt=--uv
+# An ordinary SSH key needs no touch; accept it only when asked explicitly.
+[ "${TGK_WEAK:-}" = 1 ] && opt=--weak
 # Run your build only as you, never as root.
-pin=$(runuser -u "$owner_user" -- build/release/tgk-owner pin "$key.pub" $uv)
+pin=$(runuser -u "$owner_user" -- build/release/tgk-owner pin "$key.pub" $opt)
 
 # The worker user; you (and the agent user) join its group to reach the
 # socket. The worker still checks every caller's UID.

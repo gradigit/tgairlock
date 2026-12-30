@@ -16,14 +16,16 @@
 //                            what agents can do in a chat (as the app does)
 //     telegram-chats         your Telegram chats, to add with
 //                            do roster addas MODE ALIAS CHAT_ID TOPIC DAYS
-//     rotate NEW_KEY [--uv]  replace the owner key (proof by the new key);
-//                            --uv if it was enrolled with --uv
+//     rotate NEW_KEY [--uv|--weak]  replace the owner key (proof by the
+//                            new key); --uv if enrolled with --uv
 //   tgk-owner enroll KEY [--uv | --software]   create a key, print pin
-//   tgk-owner pin KEY.pub [--uv]               print the pin of a key
+//   tgk-owner pin KEY.pub [--uv|--weak]        print the pin of a key
+//     (an ordinary SSH key needs --weak: it removes the touch requirement)
 // Defaults: --socket and --key from TGK_SOCKET and TGK_OWNER_KEY,
 // --service-uid from TGK_WORKER_UID or the tgk user.
 //
-// Test fixture interface (same as tests/persistent.swift):
+// Test fixture interface, built only into owner_tool_fixture (same as
+// tests/persistent.swift):
 //   tgk-owner COMMAND [--then COMMAND] --attach-pilot SOCKET KEY [UID]
 //   tgk-owner enroll KEY        (software key in fixture builds)
 //   tgk-owner rotate-proof KEY
@@ -189,15 +191,46 @@ void checkKeyFile(const string &path, bool creating = false) {
   need(ok, "owner key must be yours, mode 0600, in a folder with mode 0700, "
            "with no links or extra ACLs");
 }
+// How a key is pinned: a security key (touch), one that also needs its PIN
+// or fingerprint, or an ordinary key accepted only on explicit request.
+enum class KeyKind { security, uv, weak };
+KeyKind keyOption(const string &option) {
+  if (option.empty())
+    return KeyKind::security;
+  if (option == "--uv")
+    return KeyKind::uv;
+  if (option == "--weak")
+    return KeyKind::weak;
+  throw Failure("unknown key option (use --uv or --weak)");
+}
+const char *weakWarning =
+    "WARNING: this owner key needs no touch. Any program running as you can "
+    "sign approvals with it, and so can anything that reaches it through SSH "
+    "agent forwarding. Use it only if it lives on another machine and is "
+    "never forwarded.";
 // The pin the worker is installed with, from an OpenSSH public key file.
-string pinOf(const string &pubPath, bool userVerified) {
+string pinOf(const string &pubPath, KeyKind kind) {
   istringstream in(readFile(pubPath, 16384));
   string type, b64;
   in >> type >> b64;
   auto blob = base64Decode(b64);
   bool security = type.starts_with("sk-");
-  need(security || !userVerified, "--uv needs a security key");
-  string pin = (security ? (userVerified ? "uv-" : "") : "weak-") +
+#ifdef TG_OWNER_FIXTURE
+  if (!security)
+    kind = KeyKind::weak; // tests use software keys
+#endif
+  if (security)
+    need(kind != KeyKind::weak, "a security key cannot be pinned as weak");
+  else
+    need(kind == KeyKind::weak,
+         "not a security key: tgk accepts it only with --weak, which removes "
+         "the touch that keeps agents from approving");
+  if (kind == KeyKind::weak) {
+#ifndef TG_OWNER_FIXTURE
+    cerr << weakWarning << "\n";
+#endif
+  }
+  string pin = (security ? (kind == KeyKind::uv ? "uv-" : "") : "weak-") +
                owner::ssh::hex(blob);
   // Parse it the way the worker will.
   owner::ssh::Key check(pin);
@@ -247,7 +280,8 @@ string signMessage(const string &key, const string &message) {
 // --- owner socket ------------------------------------------------------------
 class Channel {
   int fd = -1;
-  string key, nonce;
+  string socketPath, key, nonce;
+  uid_t service;
   void sendFrame(string v) {
     need(!v.empty() && v.size() <= 65536, "request too large");
     need(ipc::sendFrame(fd, v, 65536), "worker disconnected");
@@ -265,8 +299,9 @@ class Channel {
   }
 
 public:
-  Channel(const string &socketPath, string keyPath, uid_t service)
-      : key(std::move(keyPath)) {
+  void open() {
+    if (fd >= 0)
+      close(fd);
     auto endpoint = socketPath + ".owner";
     auto addr = ipc::address(endpoint);
     need(socketPath.starts_with("/") && addr.has_value(), "invalid socket path");
@@ -282,18 +317,19 @@ public:
     nonce = receive();
     sendFrame(signature("open"));
   }
-  ~Channel() {
-    if (fd >= 0)
-      close(fd);
+  // The worker's nonce is single-use and expires 60 s after it was sent;
+  // the Control Panel keeps it fresh by listing every second. Fetch a new
+  // one just before signing, reconnecting if an idle session was closed.
+  void freshNonce() {
+    try {
+      exchange("list");
+    } catch (const Failure &) {
+      open();
+      exchange("list");
+    }
   }
-  string request(const string &command) {
-    // Read-only queries inside the signed session; changes are signed.
-    if (command == "list" || command == "directory" ||
-        command.starts_with("select ") || command.starts_with("preview ") ||
-        command.starts_with("details "))
-      sendFrame(command);
-    else
-      sendFrame(signature(command) + ":" + command);
+  string exchange(const string &frame) {
+    sendFrame(frame);
     auto reply = receive();
     simdjson::dom::parser parser;
     auto doc = parser.parse(reply);
@@ -302,16 +338,57 @@ public:
     nonce = string(next);
     return reply;
   }
+
+  Channel(string path, string keyPath, uid_t worker)
+      : socketPath(std::move(path)), key(std::move(keyPath)), service(worker) {
+    open();
+  }
+  ~Channel() {
+    if (fd >= 0)
+      close(fd);
+  }
+  string request(const string &command) {
+    // Read-only queries inside the signed session; changes are signed.
+    if (command == "list" || command == "directory" ||
+        command.starts_with("select ") || command.starts_with("preview ") ||
+        command.starts_with("details ")) {
+      try {
+        return exchange(command);
+      } catch (const Failure &) {
+        open();
+        return exchange(command);
+      }
+    }
+    freshNonce();
+    return exchange(signature(command) + ":" + command);
+  }
 };
 
 // --- display -----------------------------------------------------------------
 using simdjson::dom::element;
 // Every string from the worker passes through reviewText before printing.
+// A field shown on one line also escapes line breaks, so text from Telegram
+// or an agent cannot start a line that looks like the tool's own output.
 string text(element e, string_view field) {
   string_view v;
   if (e[field].get(v))
     return "";
-  return tg::reviewText(v);
+  string out = tg::reviewText(v), flat;
+  for (char c : out)
+    flat += c == '\n' ? string("\\u{000A}") : string(1, c);
+  return flat;
+}
+// Multi-line text (a message, the message it acts on, a request's reason):
+// every continuation line starts with "| " under the label, so nothing in
+// it can pass for a separate item.
+string block(element e, string_view field, const string &indent) {
+  string_view v;
+  if (e[field].get(v))
+    return "";
+  string out;
+  for (char c : tg::reviewText(v))
+    out += c == '\n' ? "\n" + indent + "| " : string(1, c);
+  return out;
 }
 bool has(element e, string_view field) {
   string_view v;
@@ -371,8 +448,9 @@ void printItem(element i) {
   if (hasTarget(i))
     cout << "    " << contextLabel(i) << ": "
          << (has(i, "replyContext")
-                 ? (text(i, "replyContext").empty() ? "(media without text)"
-                                                    : text(i, "replyContext"))
+                 ? (text(i, "replyContext").empty()
+                        ? "(media without text)"
+                        : block(i, "replyContext", "      "))
                  : "ORIGINAL UNAVAILABLE")
          << "\n";
   if (auto when = number(i, "scheduleAt"))
@@ -388,7 +466,7 @@ void printItem(element i) {
   if (auto t = text(i, "target"); !t.empty() && t != "0")
     cout << "    target message: " << t << "\n";
   cout << "    " << (text(i, "operation") == "edit" ? "new text" : "text")
-       << ": " << text(i, "text") << "\n";
+       << ": " << block(i, "text", "      ") << "\n";
 }
 void printItems(element snap) {
   simdjson::dom::array items;
@@ -419,7 +497,7 @@ void printRequests(element snap) {
            << ")";
     if (auto t = text(r, "title"); !t.empty())
       cout << " [" << t << "]";
-    cout << "\n    reason: " << text(r, "reason") << "\n";
+    cout << "\n    reason: " << block(r, "reason", "      ") << "\n";
   }
 }
 void printStatus(const string &reply) {
@@ -452,9 +530,17 @@ bool confirm(const string &question) {
   getline(cin, answer);
   return answer == "y" || answer == "yes";
 }
+// Pilot and offline workers take "pilot "/"offline " commands; the
+// simulation takes bare ones, as the Control Panel's simulation view sends.
+bool isPilot(element snap) {
+  string_view p;
+  return !snap["pilot"].get(p);
+}
 string pilotPrefix(element snap) {
   string_view p;
-  return !snap["pilot"].get(p) && p == "offline" ? "offline " : "pilot ";
+  if (snap["pilot"].get(p))
+    return "";
+  return p == "offline" ? "offline " : "pilot ";
 }
 // The selected chat's entry in the chat list.
 optional<element> selectedScope(element snap) {
@@ -472,6 +558,8 @@ optional<element> selectedScope(element snap) {
 // Same conditions under which the Control Panel enables Approve
 // (SettingsAppView ApprovalCard.usable); empty if it may be approved.
 string notApprovable(element snap, element item) {
+  if (!isPilot(snap)) // the simulation has no chat list to check against
+    return "";
   auto scope = selectedScope(snap);
   if (!scope)
     return "its chat is not selected";
@@ -500,8 +588,10 @@ string approveCommand(element snap, element item) {
   string_view stage;
   if (item["stage"].get(stage))
     stage = {};
+  // The simulation takes the bare stage (ProposalView); pilots add "file".
   return pilotPrefix(snap) + (directed ? string("submit") : string(stage)) +
-         (has(item, "fileName") ? "file" : "") + " " + text(item, "id");
+         (isPilot(snap) && has(item, "fileName") ? "file" : "") + " " +
+         text(item, "id");
 }
 // Approve one waiting agent request as the Control Panel does: sending
 // modes are the owner's own policy change, made first; the worker applies
@@ -560,14 +650,20 @@ int review(Channel &ch) {
   simdjson::dom::parser parser;
   element snap = parser.parse(ch.request("list"));
   simdjson::dom::array chats;
+  // A pilot worker lists pending actions per selected chat; the simulation
+  // lists them all at once (an empty id means "this snapshot").
+  vector<string> ids;
   if (!snap["reader"].get(chats)) {
-    vector<string> ids;
     for (auto c : chats)
       if (number(c, "pending"))
         ids.push_back(text(c, "id"));
+  } else {
+    ids.push_back("");
+  }
+  {
     for (auto &id : ids) {
       simdjson::dom::parser p2;
-      element s2 = p2.parse(ch.request("select " + id));
+      element s2 = p2.parse(id.empty() ? ch.request("list") : ch.request("select " + id));
       simdjson::dom::array items;
       if (s2["items"].get(items))
         continue;
@@ -618,6 +714,7 @@ int enroll(const string &path, const string &option) {
   string kind = option == "--software" ? "software"
                 : option == "--uv"     ? "uv"
                                        : "security";
+  need(option.empty() || kind != "security", "unknown enroll option");
 #endif
   checkKeyFile(path, true);
   vector<string> args{sshKeygen(), "-q", "-f", path, "-C", "tgk owner"};
@@ -634,12 +731,15 @@ int enroll(const string &path, const string &option) {
   }
   need(runProgram(args, true) == 0, "ssh-keygen could not create the key");
   checkKeyFile(path);
-  cout << pinOf(path + ".pub", kind == "uv") << "\n";
+  cout << pinOf(path + ".pub", kind == "uv"         ? KeyKind::uv
+                              : kind == "software" ? KeyKind::weak
+                                                   : KeyKind::security)
+       << "\n";
   return 0;
 }
 // Proof for `owner rotate PUB SIG`: the new key signs its own pin.
-pair<string, string> rotationProof(const string &key, bool userVerified) {
-  auto pub = pinOf(key + ".pub", userVerified);
+pair<string, string> rotationProof(const string &key, KeyKind kind) {
+  auto pub = pinOf(key + ".pub", kind);
   return {pub, signMessage(key, owner::rotationPayload(pub))};
 }
 // The worker's UID is the only identity Linux can check, so take it from
@@ -652,6 +752,7 @@ uid_t workerUid() {
     return pw->pw_uid;
   throw Failure("no worker user: set TGK_WORKER_UID or --service-uid");
 }
+#ifdef TG_OWNER_FIXTURE
 int fixture(vector<string> &w) {
   // COMMAND [--then COMMAND] --attach-pilot SOCKET KEY [UID]
   size_t at = 0;
@@ -690,6 +791,7 @@ int fixture(vector<string> &w) {
   cout << reply << "\n";
   return 0;
 }
+#endif
 } // namespace
 
 int main(int argc, char **argv) try {
@@ -702,23 +804,27 @@ int main(int argc, char **argv) try {
             "ID|mode ALIAS MODE [N]|telegram-chats|do WORDS|json WORDS|rotate "
             "NEW_KEY\n"
             "       tgk-owner enroll KEY [--uv|--software]\n"
-            "       tgk-owner pin KEY.pub [--uv]\n";
+            "       tgk-owner pin KEY.pub [--uv|--weak]\n";
     return 2;
   }
   if (w[0] == "enroll" && (w.size() == 2 || w.size() == 3))
     return enroll(w[1], w.size() == 3 ? w[2] : "");
   if (w[0] == "pin" && (w.size() == 2 || w.size() == 3)) {
-    cout << pinOf(w[1], w.size() == 3 && w[2] == "--uv") << "\n";
+    cout << pinOf(w[1], keyOption(w.size() == 3 ? w[2] : "")) << "\n";
     return 0;
   }
+#ifdef TG_OWNER_FIXTURE
+  // Test fixture interface only; the installed tool never attaches to a
+  // worker running as the owner's own user.
   if (w[0] == "rotate-proof" && w.size() == 2) {
-    auto [pub, proof] = rotationProof(w[1], false);
+    auto [pub, proof] = rotationProof(w[1], KeyKind::weak);
     cout << pub << " " << proof << "\n";
     return 0;
   }
   for (auto &a : w)
     if (a.starts_with("--attach-"))
       return fixture(w);
+#endif
 
   string socketPath = getenv("TGK_SOCKET") ? getenv("TGK_SOCKET") : "";
   string key = getenv("TGK_OWNER_KEY") ? getenv("TGK_OWNER_KEY") : "";
@@ -833,8 +939,8 @@ int main(int argc, char **argv) try {
            << "\n";
     return 0;
   }
-  if (cmd == "rotate" && (w.size() == 2 || (w.size() == 3 && w[2] == "--uv"))) {
-    auto [pub, proof] = rotationProof(w[1], w.size() == 3);
+  if (cmd == "rotate" && (w.size() == 2 || w.size() == 3)) {
+    auto [pub, proof] = rotationProof(w[1], keyOption(w.size() == 3 ? w[2] : ""));
     auto reply = ch.request("owner rotate " + pub + " " + proof);
     printStatus(reply);
     if (accepted(reply))
