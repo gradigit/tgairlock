@@ -1,6 +1,7 @@
 #pragma once
 #include "ipc.hpp"
 #include "owner_key.hpp"
+#include "telemetry.hpp"
 #include <list>
 #include <mutex>
 #include <thread>
@@ -52,11 +53,17 @@ inline void evictOpening() {
   uint32_t pick;
   platform::randomBytes(&pick, sizeof pick);
   auto it = busiest[pick % busiest.size()];
+  telemetry::Event("owner_evicted").num("pid", it->pid).num("held", most);
   shutdown(it->fd, SHUT_RDWR);
   openings.erase(it);
 }
 inline void ownerSession(int fd, string key, Clock now, Responder respond) {
   bool counted = false; // holds an opened slot
+  pid_t pid = 0;
+  platform::peerPid(fd, pid);
+  auto start = std::chrono::steady_clock::now();
+  uint64_t commands = 0;
+  string ended = "not_opened";
   try {
     // An unauthenticated connection holds a slot only while the owner can
     // plausibly be answering a Touch ID prompt; then the idle limit applies.
@@ -77,6 +84,11 @@ inline void ownerSession(int fd, string key, Clock now, Responder respond) {
       ++opened;
       counted = true;
     }
+    ended = "closed";
+    ++telemetry::ownerSessions;
+    telemetry::Event("owner_opened")
+        .num("pid", pid)
+        .num("ms", telemetry::since(start));
     check(!setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout));
     for (;;) {
       // Room for a multi-chat roster change (about 40 bytes per chat).
@@ -84,11 +96,23 @@ inline void ownerSession(int fd, string key, Clock now, Responder respond) {
       if (!line)
         break;
       auto response = respond(*line, &verifier);
-      if (!ipc::sendFrame(fd, response, 2 * ipc::limit))
+      ++commands;
+      if (!ipc::sendFrame(fd, response, 2 * ipc::limit)) {
+        ended = "reply_not_delivered";
         break;
+      }
     }
   } catch (...) {
+    if (counted)
+      ended = "error";
   }
+  if (counted)
+    --telemetry::ownerSessions;
+  telemetry::Event("owner_closed")
+      .num("pid", pid)
+      .num("commands", commands)
+      .num("seconds", telemetry::since(start) / 1000)
+      .str("how", ended);
   {
     lock_guard g(slots);
     if (counted)
@@ -117,6 +141,7 @@ inline void listenOwner(int fd, string key, Clock now, Responder respond,
     {
       lock_guard g(slots);
       if (openingsOf(pid) >= openingsPerProcess) {
+        telemetry::Event("owner_refused").num("pid", pid).str("why", "per_process_limit");
         close(peer);
         continue;
       }

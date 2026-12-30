@@ -1,6 +1,7 @@
 #include "quote.hpp"
 #pragma once
 #include "listener.hpp"
+#include "telemetry.hpp"
 #include <atomic>
 #include <iostream>
 #include <set>
@@ -169,6 +170,7 @@ struct Session {
   const uid_t principal;
   explicit Session(uid_t uid) : principal(uid) {}
   simdjson::dom::parser parser;
+  string tool, chat; // the last request's tool and chat alias, for telemetry
   enum { fresh, negotiated, ready } state = fresh;
   string handle(string &s) {
     string id = "null";
@@ -218,8 +220,14 @@ struct Session {
       else if (method == "tools/list") {
         result = tools;
         std::erase(result, char(10));
-      } else if (method == "tools/call")
-        result = call(j["params"].value(), principal);
+      } else if (method == "tools/call") {
+        auto p = j["params"].value();
+        if (auto n = p["name"]; n.is_string())
+          tool = string(n.get_string().value().substr(0, 64));
+        if (auto c = p["arguments"]["chat"]; c.is_string())
+          chat = string(c.get_string().value().substr(0, 64));
+        result = call(p, principal);
+      }
       else
         return error(-32601);
       return "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":" + result +
@@ -233,20 +241,69 @@ struct Session {
 };
 atomic<int> clients{};
 void serve(int fd, uid_t principal) {
+  pid_t pid = 0;
+  platform::peerPid(fd, pid);
+  auto connected = chrono::steady_clock::now();
+  uint64_t handled = 0;
+  telemetry::Event("agent_connect").num("uid", principal).num("pid", pid);
+  ++telemetry::agentClients;
+  string ended = "closed";
   try {
     Session session(principal);
     ipc::Requests requests;
     string request;
     while (requests.read(fd, request)) {
+      auto start = chrono::steady_clock::now();
       shared_lock guard(delivery);
+      auto waited = telemetry::since(start);
+      telemetry::raise(telemetry::maxLockWaitMs, uint64_t(waited));
+      session.tool.clear();
+      session.chat.clear();
       auto response = session.handle(request);
-      if (!ipc::deliver(fd, response))
+      ++handled;
+      if (!session.tool.empty()) {
+        // Outcome without the content: a tool error, a refused request or a
+        // JSON-RPC error code.
+        string outcome = "ok";
+        if (response.find("\"isError\":true") != string::npos)
+          outcome = "tool_error";
+        else if (response.find("\"accepted\":false") != string::npos)
+          outcome = "refused";
+        else if (auto e = response.find("\"error\":{\"code\":");
+                 e != string::npos && e < 64)
+          outcome = "rpc_error";
+        else if (response.find("\"error\":") != string::npos)
+          outcome = "error";
+        ++telemetry::toolCalls;
+        if (outcome != "ok")
+          ++telemetry::toolErrors;
+        telemetry::Event("tool")
+            .str("name", session.tool)
+            .str("chat", session.chat)
+            .num("uid", principal)
+            .num("pid", pid)
+            .num("ms", telemetry::since(start))
+            .num("lock_wait_ms", waited)
+            .num("bytes", response.size())
+            .str("outcome", outcome);
+      }
+      if (!ipc::deliver(fd, response)) {
+        ended = "reply_not_delivered";
         break;
+      }
     }
   } catch (...) {
+    ended = "exception";
   }
   close(fd);
   --clients;
+  --telemetry::agentClients;
+  telemetry::Event("agent_disconnect")
+      .num("uid", principal)
+      .num("pid", pid)
+      .num("requests", handled)
+      .num("seconds", telemetry::since(connected) / 1000)
+      .str("how", ended);
 }
 int acceptClients(int fd, uid_t allowed = geteuid(), uid_t second = 0) {
 #ifndef TG_READ_ONLY
@@ -260,10 +317,13 @@ int acceptClients(int fd, uid_t allowed = geteuid(), uid_t second = 0) {
         continue;
       return 1;
     }
-    uid_t uid;
+    uid_t uid = 0;
     if (!platform::peerUid(peer, uid) ||
         (uid != allowed && (!second || uid != second)) || clients >= 64 ||
         !ipc::nonblocking(peer)) {
+      telemetry::Event("agent_refused")
+          .num("uid", uid)
+          .num("clients", clients.load());
       close(peer);
       continue;
     }

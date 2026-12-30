@@ -156,6 +156,7 @@ Read what changed (`git log -p`) before deploying: the worker holds your Telegra
 ## Troubleshooting
 
 - **Log:** `journalctl -u tgk -f`. **Running?** `systemctl status tgk`.
+- **Diagnostic events:** `sudo tail /var/log/tgk/events.jsonl` (one JSON object per line; no message text) and TDLib's warnings in `/var/log/tgk/tdlib.log`. See [Diagnostics](operator-guide.md#diagnostics).
 - **"Test login requires a foreground terminal" and the service failed:** it was started before the first login. Do step 4, then `sudo systemctl restart tgk`. It does not retry on its own, since a restart cannot log in.
 - **"Telegram needs an interactive login":** `sudo systemctl stop tgk`, run the step 4 command again (it keeps your chats and saved secrets), Control-C, `sudo systemctl start tgk`.
 - **"Socket send buffer is ... bytes" in the log:** `net.core.wmem_max` is too low; `sudo sysctl -p /etc/sysctl.d/90-tgk.conf`.

@@ -20,6 +20,9 @@ RestartPreventExitStatus=2
 # The socket folder must be exactly 0710 and owned by the worker's group.
 StateDirectory=tgk
 StateDirectoryMode=0710
+# Diagnostic events (events.jsonl) and TDLib's warnings (tdlib.log).
+LogsDirectory=tgk
+LogsDirectoryMode=0750
 UMask=0077
 LimitNOFILE=8192
 LimitCORE=0

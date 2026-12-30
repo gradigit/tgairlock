@@ -506,3 +506,34 @@ and python3 tests/two_users.py worker "$agent_uid"
 Within five minutes, run the printed agent command from the agent checkout. Check its `results.txt` in the printed directory. Press Return in the worker terminal to stop the disposable reader. The worker report only verifies fixture setup and integrity. The agent report must independently show denied private access, successful CLI and MCP reads and denied hidden chats and writes. The canary represents session directory permissions. It contains no TDLib data.
 
 For a separately authorized test-network session, the native reader accepts `--client-uid CLIENT_UID` after the socket path in both test modes. Use a worker-owned 0710 socket parent with its effective group, protected ancestors and no extended ACLs. The worker creates a 0660 socket and a separate 0700 session directory at `SOCKET.td-CLIENT_UID`. Its private marker binds the account, application and agent UID. An existing same-user session is never adopted. The client must pin the worker using `--service-uid SERVICE_UID`. One UID grants the same read access to every process running as that user. This mode still requires interactive login with a foreground terminal.
+
+## Diagnostics
+
+The worker writes a diagnostic event log so a problem can be traced afterwards. It is on when the folder `/Library/Logs/tgk` (macOS) or `/var/log/tgk` (Linux) exists, belongs to the worker user and is not writable by others; `deploy.sh`, `install_service.sh` and the Linux unit (`LogsDirectory=tgk`) create it. `TGK_LOG_DIR` overrides the folder (tests use it).
+
+- **`events.jsonl`:** one JSON object per line with `t` (UTC, milliseconds) and `ev`. Rotates at 32 MiB, keeping `events.1.jsonl` to `events.4.jsonl`. Events:
+  - `start`, `account_loop`, `worker_exit` (exit code or crash signal), `restart`: process lifecycle, with mode, pid, priority and build time.
+  - `agent_connect`, `agent_disconnect`, `agent_refused`: agent connections with UID and process ID.
+  - `tool`: every agent tool call with tool name, chat alias, total time, time waiting for the delivery lock, reply size and outcome (`ok`, `tool_error`, `refused`, `error`, `rpc_error`).
+  - `action`: proposals and cancels (operation, media, flags, text length and a fingerprint), and each change of an action's state an agent observes. `sent`: every message sent, with Telegram's message ID and who approved it.
+  - `owner_command`: every signed owner command (its verb, never arguments or signatures), accepted or not, with the error and time; the control panel's read-only polling only when slow or refused. `owner_opened`, `owner_closed`, `owner_refused`, `owner_evicted`: owner connections.
+  - `job`: Telegram queries for agent tools (chat info, members, photos, downloads, deep search, stickers, joins) with time and `ok`, `failed` or `timeout`.
+  - `tdlib_error` (Telegram's code and message), `connection` (ready, connecting, waiting for network), `authorization`.
+  - `visible` (visible chats before and after, and which are not visible), `slow_loop` (a step that held the delivery lock for 250 ms or more), `note` (for example a stall and resynchronization).
+  - `stats` every minute: memory, threads, open files, CPU time, load, visible chats, connected agents and owner sessions, and counts of tool calls, errors, owner commands, Telegram errors and updates, queries, timeouts and slow steps, with the longest lock hold and lock wait.
+- **What it never contains:** message text, captions, file contents, keys, signatures or command arguments. A text appears only as its length and a fingerprint salted per run, which tells whether two events concern the same text and nothing else. Chat aliases, user IDs and Telegram message IDs are recorded. The folder is readable by admins (macOS) or root (Linux).
+- **`tdlib.log`:** TDLib's own warnings and errors (verbosity 2), rotating at 32 MiB to `tdlib.log.old`.
+- **Control panel:** the unified log, subsystem `local.tgk.review`: connections, every command it sends (verb, accepted, time, error) and failures. `log show --last 1h --predicate 'subsystem == "local.tgk.review"'`.
+- **MCP bridge (`tgk-mcp`):** every exit and reconnect with its reason on stderr, which MCP clients keep in their server log.
+- **Send ledger:** `tgk sent` lists what agents sent, including the text or caption, and whether the owner approved it or it went out autonomously.
+
+Useful queries (fish):
+
+```fish
+set e /Library/Logs/tgk/events.jsonl
+tail -f $e                                          # live
+grep '"ev":"stats"' $e | tail -5                    # health
+grep -E 'tool_error|tdlib_error|slow_loop|note' $e | tail -20
+grep '"ev":"tool"' $e | python3 -c 'import sys,json,collections as c; t=c.defaultdict(list); [t[(j:=json.loads(l))["name"]].append(j["ms"]) for l in sys.stdin]; [print(k,len(v),"calls, max",max(v),"ms") for k,v in sorted(t.items())]'
+```
+

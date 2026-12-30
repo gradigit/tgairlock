@@ -3,6 +3,7 @@
 #include "feed.hpp"
 #include "login.hpp"
 #include "owner_server.hpp"
+#include "telemetry.hpp"
 #include "permission_probe.hpp"
 #include "shutdown.hpp"
 #ifdef TG_TEST_WRITER
@@ -203,6 +204,13 @@ void attachLedger(const string &path) {
                           const string &how, const string &text) {
     ledger->record(chat, message, alias, action, History::unixSeconds(), how,
                    text);
+    telemetry::Event("sent")
+        .str("chat", alias)
+        .num("message_id", message)
+        .str("action_id", action)
+        .str("approved_by", how)
+        .num("text_bytes", text.size())
+        .str("text_fp", text.empty() ? "" : telemetry::fingerprint(text));
   };
 }
 Id replayLag = 0;
@@ -220,7 +228,55 @@ void sweepPilotUploads() {
     if (!feed->visible(feed->scopes()[i]))
       sweepUploads(now, pilot->at(i).identity());
 }
+string actionResultInner(string_view name, Json args);
+// Proposals and cancels always; status checks only when an action's state
+// changes. The text itself is never logged: its length and a fingerprint.
 string actionResult(string_view name, Json args) {
+  auto response = actionResultInner(name, args);
+  if (!telemetry::enabled() || name == "stage_file")
+    return response;
+  auto field = [&](const char *key) -> string {
+    auto v = args[key];
+    if (v.is_string())
+      return string(v.get_string().value().substr(0, 64));
+    if (v.is_int64())
+      return to_string(v.get_int64().value());
+    return "";
+  };
+  string state;
+  if (auto k = response.find("\"state\":\""); k != string::npos)
+    state = response.substr(k + 9, min<size_t>(40, response.find('"', k + 9) - k - 9));
+  string key = field("chat") + "/" + field("action_id");
+  if (name == "get_action") {
+    static std::mutex m;
+    static std::map<string, string> seen;
+    std::lock_guard g(m);
+    if (seen.size() > 4096)
+      seen.clear();
+    if (std::exchange(seen[key], state) == state)
+      return response;
+  }
+  telemetry::Event e("action");
+  e.str("call", name).str("chat", field("chat")).str("action_id", field("action_id"))
+      .str("state", state);
+  if (name == "propose_action") {
+    auto text = args["text"].is_string() ? args["text"].get_string().value()
+                                         : string_view();
+    e.str("operation", field("operation"))
+        .str("media", field("media"))
+        .flag("file", !field("file").empty())
+        .flag("sticker", !field("sticker").empty())
+        .flag("scheduled", !field("schedule_at").empty())
+        .flag("formatted", !field("format").empty())
+        .str("target", field("target"))
+        .num("text_bytes", text.size())
+        .str("text_fp", text.empty() ? "" : telemetry::fingerprint(text));
+    if (auto r = response.find("\"reason\":\""); r != string::npos)
+      e.str("reason", response.substr(r + 10, min<size_t>(200, response.find('"', r + 10) - r - 10)));
+  }
+  return response;
+}
+string actionResultInner(string_view name, Json args) {
   constexpr auto unavailable =
       R"({"isError":true,"content":[{"type":"text","text":"Unavailable"}]})";
   if (Shutdown::stopping())
@@ -1048,7 +1104,44 @@ string ownerQuery(const string &line) {
   return out + "}";
 }
 #endif
+string readerResponseInner(string line, owner::Verifier *verifier);
+// Every owner command, timed, with its verb (first two words, never its
+// arguments or signature) and outcome. The panel's read-only polling is
+// logged only when slow or refused.
 string readerResponse(string line, owner::Verifier *verifier) {
+  auto start = chrono::steady_clock::now();
+  auto colon = line.find(':');
+  bool signed_ = colon != string::npos;
+  string command = signed_ ? line.substr(colon + 1) : line;
+  string verb;
+  {
+    istringstream in(command);
+    string a, b;
+    in >> a >> b;
+    // A number, digest or key in second place is an argument, not a verb.
+    bool argument = b.empty() || b.size() > 16 ||
+                    all_of(b.begin(), b.end(), ::isdigit);
+    verb = argument ? a : a + " " + b;
+  }
+  auto response = readerResponseInner(std::move(line), verifier);
+  bool accepted = response.starts_with("{\"accepted\":true");
+  auto ms = telemetry::since(start);
+  ++telemetry::ownerCommands;
+  if (signed_ || !accepted || ms > 1000) {
+    string error;
+    if (auto e = response.find(",\"error\":\""); e != string::npos)
+      error = response.substr(e + 10,
+                              min<size_t>(200, response.find('"', e + 10) - e - 10));
+    telemetry::Event("owner_command")
+        .str("verb", verb.substr(0, 40))
+        .flag("signed", signed_)
+        .flag("accepted", accepted)
+        .str("error", error)
+        .num("ms", ms);
+  }
+  return response;
+}
+string readerResponseInner(string line, owner::Verifier *verifier) {
 #ifdef TG_TEST_WRITER
   string extra;
   if (line == "directory" || line.starts_with("details ") ||
@@ -2557,9 +2650,25 @@ void accountLoop(const string &directory, bool check, bool list, uid_t allowed,
   auto account = config.account, app = config.app;
   auto &hash = ready.hash;
   auto &key = ready.key;
+  // TDLib's own warnings and errors go to tdlib.log beside the events (it
+  // rotates at 32 MiB, keeping tdlib.log.old); otherwise nowhere.
   auto log = td::ClientManager::execute(api::make_object<api::setLogStream>(
-      api::make_object<api::logStreamEmpty>()));
+      telemetry::enabled()
+          ? api::object_ptr<api::LogStream>(api::make_object<api::logStreamFile>(
+                telemetry::folder + "/tdlib.log", 32 << 20, false))
+          : api::object_ptr<api::LogStream>(
+                api::make_object<api::logStreamEmpty>())));
   require(log && log->get_id() == api::ok::ID);
+  if (telemetry::enabled()) {
+    td::ClientManager::execute(api::make_object<api::setLogVerbosityLevel>(2));
+    telemetry::shareTdlibLog();
+  }
+  if (telemetry::enabled())
+    telemetry::startStats();
+  telemetry::Event("account_loop")
+      .num("pid", getpid())
+      .num("chats", config.chats.size())
+      .flag("production", login::production);
   ClientManager manager;
   auto client = manager.create_client_id();
   constexpr Id control = INT64_MAX;
@@ -2637,7 +2746,48 @@ void accountLoop(const string &directory, bool check, bool list, uid_t allowed,
     auto r = manager.receive(0.25);
     bool valid = r.object && r.client_id == client;
     size_t before, after;
+    string missing; // chats not visible, when the count changed
     optional<bool> result;
+    if (valid) {
+      auto id = r.object->get_id();
+      if (r.request_id == 0)
+        ++telemetry::updates;
+      if (id == api::error::ID && r.request_id != 0) {
+        // Telegram's own error messages ("Chat not found", "FLOOD_WAIT_7")
+        // carry no message content.
+        auto &err = static_cast<const api::error &>(*r.object);
+        ++telemetry::tdlibErrors;
+        telemetry::Event("tdlib_error")
+            .num("code", err.code_)
+            .str("message", err.message_.substr(0, 200))
+            .num("request", r.request_id);
+      } else if (id == api::updateConnectionState::ID) {
+        auto &u = static_cast<const api::updateConnectionState &>(*r.object);
+        auto state = u.state_ ? u.state_->get_id() : 0;
+        telemetry::Event("connection").str(
+            "state", state == api::connectionStateReady::ID ? "ready"
+                     : state == api::connectionStateUpdating::ID ? "updating"
+                     : state == api::connectionStateConnecting::ID ? "connecting"
+                     : state == api::connectionStateConnectingToProxy::ID
+                         ? "connecting_to_proxy"
+                     : state == api::connectionStateWaitingForNetwork::ID
+                         ? "waiting_for_network"
+                         : "unknown");
+      } else if (id == api::updateAuthorizationState::ID) {
+        auto &u = static_cast<const api::updateAuthorizationState &>(*r.object);
+        auto state = u.authorization_state_ ? u.authorization_state_->get_id() : 0;
+        telemetry::Event("authorization").str(
+            "state", state == api::authorizationStateReady::ID ? "ready"
+                     : state == api::authorizationStateClosing::ID ? "closing"
+                     : state == api::authorizationStateClosed::ID ? "closed"
+                     : state == api::authorizationStateWaitTdlibParameters::ID
+                         ? "wait_parameters"
+                     : state == api::authorizationStateLoggingOut::ID
+                         ? "logging_out"
+                         : "waiting_for_login");
+      }
+    }
+    auto loopStart = chrono::steady_clock::now();
     {
       unique_lock lock(delivery);
       auto visible = []() {
@@ -2660,6 +2810,7 @@ void accountLoop(const string &directory, bool check, bool list, uid_t allowed,
         feed->revoke();
         closing = restarting = true;
         cout << "Settings changed. Restarting the account worker." << endl;
+        telemetry::Event("restart").str("why", "settings_changed");
         manager.send(client, control, api::make_object<api::close>());
       }
 #endif
@@ -2714,14 +2865,42 @@ void accountLoop(const string &directory, bool check, bool list, uid_t allowed,
       }
 #endif
       after = visible();
+      if (after != before && telemetry::enabled()) {
+        missing.clear();
+        size_t listed = 0;
+        for (auto &e : feed->scopes())
+          if (!feed->visible(e) && listed++ < 20)
+            missing += (missing.empty() ? "" : ",") + e.alias;
+      }
       if (probe)
         result = probe->poll(*feed, History::unixSeconds(), continuousMs());
     }
-    if (before != after)
+    // How long this step held the delivery lock: agents and the owner wait
+    // meanwhile, and over 2 s the feed resynchronizes everything.
+    {
+      auto held = uint64_t(telemetry::since(loopStart));
+      telemetry::raise(telemetry::maxLoopMs, held);
+      if (held >= 250) {
+        ++telemetry::slowLoops;
+        telemetry::Event("slow_loop")
+            .num("ms", held)
+            .num("object", valid ? r.object->get_id() : 0)
+            .flag("update", valid && r.request_id == 0);
+      }
+    }
+    telemetry::visibleChats = int64_t(after);
+    if (before != after) {
       cout << "Visible test scopes: " << after << endl;
+      telemetry::Event("visible")
+          .num("before", before)
+          .num("after", after)
+          .str("not_visible", missing);
+    }
     if (feed)
-      for (auto &note : feed->takeNotes())
+      for (auto &note : feed->takeNotes()) {
         cout << note << endl;
+        telemetry::Event("note").str("text", note.substr(0, 300));
+      }
     if (result)
       cout << (*result ? "Text permission check passed. No message sent."
                        : "Text permission check unavailable. No message sent.")
@@ -2841,6 +3020,23 @@ void accountLoop(const string &directory, bool check, bool list, uid_t allowed,
 }
 } // namespace
 int main(int argc, char **argv) {
+  // Diagnostic events (off unless the log folder exists and is ours).
+  if (telemetry::open(telemetry::defaultFolder())) {
+    errno = 0;
+    int nice = getpriority(PRIO_PROCESS, 0);
+    telemetry::Event("start")
+        .str("program", argc > 0 ? std::filesystem::path(argv[0]).filename().string() : "")
+        .str("mode", argc > 1 ? argv[1] : "")
+        .num("pid", getpid())
+        .num("uid", geteuid())
+        .num("nice", errno ? 0 : nice)
+        .str("built", __DATE__ " " __TIME__)
+#ifdef __APPLE__
+        .str("platform", "macos");
+#else
+        .str("platform", "linux");
+#endif
+  }
   // Each chat keeps its own SQLite files open; launchd's default soft limit
   // of 256 descriptors is too small for a long chat list.
   if (rlimit files{}; !getrlimit(RLIMIT_NOFILE, &files) && files.rlim_cur < 8192) {
@@ -2968,6 +3164,10 @@ int main(int argc, char **argv) {
       int status = 0;
       while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
       }
+      telemetry::Event("worker_exit")
+          .num("pid", child)
+          .num("code", WIFEXITED(status) ? WEXITSTATUS(status) : -1)
+          .num("signal", WIFSIGNALED(status) ? WTERMSIG(status) : 0);
       if (!WIFEXITED(status) || WEXITSTATUS(status) != 75)
         return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
       try {
@@ -2983,6 +3183,9 @@ int main(int argc, char **argv) {
       preset->config.chats = std::move(chats);
       cerr << "Restarting with " << liveRoster->entries.size() << " chat(s)."
            << endl;
+      telemetry::Event("restart")
+          .str("why", "chat_list_changed")
+          .num("chats", liveRoster->entries.size());
     }
     signal(SIGINT, SIG_DFL);
     signal(SIGTERM, SIG_DFL);

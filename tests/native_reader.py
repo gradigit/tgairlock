@@ -8,7 +8,12 @@ from pathlib import Path
 def exercise():
     with tempfile.TemporaryDirectory(dir="/tmp") as root:
         path=root+"/td.sock"
+        # Diagnostic events go to a private folder for this run.
+        logs=root+"/logs"
+        os.mkdir(logs,0o750)
+        os.environ["TGK_LOG_DIR"]=logs
         with child("build/native/td_reader","--offline-replay",path) as server:
+            del os.environ["TGK_LOG_DIR"]  # only the worker writes events
             assert server.stdout.readline()=="ready\n"
             def event(cmd):
                 server.stdin.write(cmd)
@@ -116,6 +121,20 @@ def exercise():
                 assert old=={"error":"message not readable"},old
                 new=call(p,"download_media",chat="approved",message_id="71")["result"]["structuredContent"]
                 assert new=={"error":"message has no downloadable media"},new
+                # Every line is JSON with a time and an event; tool calls,
+                # connections and broker jobs are there; message text never.
+                import json as _j
+                raw_log=open(logs+"/events.jsonl",encoding="utf-8").read()
+                events=[_j.loads(x) for x in raw_log.splitlines()]
+                assert all(e["t"].endswith("Z") and e["ev"] for e in events)
+                kinds={e["ev"] for e in events}
+                assert {"start","agent_connect","tool","job"}<=kinds,kinds
+                tools=[e for e in events if e["ev"]=="tool"]
+                assert any(e["name"]=="search" and e["outcome"]=="ok" and e["ms"]>=0 for e in tools)
+                assert any(e["name"]=="get_chat_info" and e["chat"]=="hidden" and e["outcome"]=="tool_error" for e in tools)
+                assert any(e["ev"]=="job" and e["kind"]=="DownloadMedia" for e in events)
+                for private in ("거래소 check","Fixture text","Old pin","listing notice"):
+                    assert private not in raw_log,private
                 assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ",raw["messages"][0]["date"])
                 assert call(p,"search_messages",chat="approved",query="거래")["result"]["structuredContent"]==data
                 event("g")

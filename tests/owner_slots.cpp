@@ -23,10 +23,6 @@ int dial() {
 }
 // The nonce, or nothing when the worker closed the connection unopened.
 optional<string> greet(int fd) { return ipc::frame(fd, 64); }
-bool closed(int fd) {
-  char c;
-  return recv(fd, &c, 1, 0) == 0;
-}
 // Holders exit when the test process ends, even when a check aborts it.
 int lifeline[2];
 // A separate process holding `n` openings until the test ends.
