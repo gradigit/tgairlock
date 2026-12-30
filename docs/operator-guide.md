@@ -135,7 +135,7 @@ Close the settings window and run the last command again. The daemon should rema
 
 In the test-network reader, a polling gap of at least two seconds temporarily hides the chat. Check `list_chats` for the intended alias after the worker reports “Visible test scopes”. A failed network probe keeps reads unavailable. With the connection still ready, the worker retries account verification after ten seconds even if the authorization, network or identity response went missing. A wrong account remains blocked.
 
-An unanswered chat or history request gets its own ten-second deadline. The worker checks that destination again before reloading history. Other verified destinations stay available. A timeout does not authorize an automatic send or revive a revoked alias. If the chat stays unavailable, check connectivity, the expected account and chat eligibility. Avoid changing the allowlist to work around an outage. History coverage remains partial after recovery.
+An unanswered chat request gets its own ten-second deadline, a history page 90 seconds (Telegram's rate limits often hold a page for 16 to 30 seconds). The worker checks that destination again before reloading history. A chat that is already readable stays readable while an older page is late; the page is asked again 30 seconds later. Other verified destinations stay available. A timeout does not authorize an automatic send or revive a revoked alias. If the chat stays unavailable, check connectivity, the expected account and chat eligibility. Avoid changing the allowlist to work around an outage. History coverage remains partial after recovery.
 
 ## Automatic action storage
 

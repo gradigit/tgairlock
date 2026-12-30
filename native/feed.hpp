@@ -1,6 +1,7 @@
 #pragma once
 #include <ctime>
 #include "projection.hpp"
+#include "telemetry.hpp"
 #include <functional>
 #include <map>
 #include <memory>
@@ -47,8 +48,11 @@ private:
   std::vector<std::string> notes;
   Names names;
   Id lastPoll = 0, retryAt = 0;
+  // A history page can wait out Telegram's rate limit (FLOOD_WAIT, often
+  // 16-30 s) inside TDLib, so it gets longer than other requests; reloading
+  // at 10 s only asked again and made the limit worse.
   static constexpr Id pollLimitMs = 2000, attemptMs = 10000,
-                      retryLoadMs = 30000;
+                      historyMs = 90000, retryLoadMs = 30000;
   bool recovering = false;
   Id nextRefreshExpiry = 0, retryWindow = 0;
   unsigned retries = 0;
@@ -93,7 +97,8 @@ private:
   void issue(Read kind, size_t slot, Request request, api::int53 message = 0,
              Id original = 0) {
     if (kind == Read::chat || kind == Read::history)
-      entries.at(slot).loadDeadline = lastPoll + attemptMs;
+      entries.at(slot).loadDeadline =
+          lastPoll + (kind == Read::history ? historyMs : attemptMs);
     const Id id = ++serial;
     Id expires = kind == Read::refresh ? lastPoll + attemptMs : 0;
     if (expires && (!nextRefreshExpiry || expires < nextRefreshExpiry))
@@ -131,8 +136,12 @@ private:
             t.sequence);
     }
   }
-  void reload(size_t i) {
+  void reload(size_t i, const char *why) {
     auto &entry = entries.at(i);
+    telemetry::Event("reload")
+        .str("chat", entry.alias)
+        .str("why", why)
+        .flag("was_visible", entry.ready && entry.view != nullptr);
     entry.view.reset();
     entry.ready = false;
     entry.retryLoadAt = 0;
@@ -269,6 +278,7 @@ private:
           }
         }
       e.ready = true;
+      e.retryLoadAt = 0; // a late page answered after all
       // Keep paging back until the history window is covered. TDLib may
       // return fewer messages than asked, so an empty page marks the start.
       // A zero window means all history: page back to the chat's start.
@@ -376,16 +386,29 @@ public:
         auto &e = entries[i];
         if (e.rules.visibility < Mode::read_only)
           continue;
-        if (e.loadDeadline && nowMs >= e.loadDeadline)
-          reload(i);
-        else if (e.retryLoadAt && nowMs >= e.retryLoadAt) {
+        if (e.loadDeadline && nowMs >= e.loadDeadline) {
+          // A chat already readable stays readable while an older page is
+          // late; the page is asked again later if no answer comes.
+          if (e.ready && e.view) {
+            e.loadDeadline = 0;
+            e.retryLoadAt = nowMs + retryLoadMs;
+            telemetry::Event("history_late").str("chat", e.alias);
+          } else
+            reload(i, "no_answer");
+        } else if (e.retryLoadAt && nowMs >= e.retryLoadAt) {
           e.retryLoadAt = 0;
           if (!e.view)
-            reload(i);
-          else
+            reload(i, "retry");
+          else {
+            // Ask again; an answer to the earlier request, if it still
+            // comes, is ignored, so paging never runs twice.
+            std::erase_if(pending, [i](auto &t) {
+              return t.second.slot == i && t.second.kind == Read::history;
+            });
             issue(Read::history, i,
                   api::make_object<api::getChatHistory>(e.chat(), e.lastFrom,
                                                         0, 100, false));
+          }
         }
       }
   }
@@ -545,7 +568,7 @@ public:
         if (entries[i].chat() == chat &&
             entries[i].rules.visibility >= Mode::read_only &&
             (restrictive || !entries[i].view))
-          reload(i);
+          reload(i, restrictive ? "restriction_on" : "may_be_eligible");
       return;
     }
     switch (o.get_id()) {

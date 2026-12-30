@@ -96,23 +96,23 @@ It starts at boot and restarts after a crash. The service is hardened: no access
 
 ```sh
 set -a; . ~/.config/tgk/owner.env; set +a
-alias tgo=/usr/local/libexec/tgk/tgk-owner
+alias tgk-owner=/usr/local/libexec/tgk/tgk-owner
 ```
 
 Each command opens a signed session (one touch) and every change is signed again (one touch each).
 
 | Control Panel | Terminal |
 |---|---|
-| Chat list, pending actions, agent requests | `tgo status` |
-| Approvals: approve or reject one by one | `tgo review` |
-| Add chats | `tgo telegram-chats` to find IDs, then `tgo do roster addas readonly team -1001234567890 0 30` (alias, chat ID, topic, days; `directed` for send after approval, `auto-10` for autonomous) |
-| What agents can do in a chat | `tgo mode team readonly`, `tgo mode team approval`, `tgo mode team autonomous 10` |
-| History window | `tgo do roster days team 90` (0 for all) |
-| Remove a chat | `tgo do roster remove team` |
-| What agents can change | `tgo do roster perm KEY LEVEL`, KEY one of `chats history sending autonomous edit delete forward schedule join groups`, LEVEL `0` off, `1` ask me, `2` allowed |
-| Autonomous ceiling | `tgo do roster ceiling 10` |
-| Stop sending / resume | `tgo do pilot stop`, `tgo do pilot resume` |
-| Replace the owner key | `tgo enroll ~/.tgk-owner/owner2`, then `tgo rotate ~/.tgk-owner/owner2` (add `--uv` if enrolled with `--uv`) |
+| Chat list, pending actions, agent requests | `tgk-owner status` |
+| Approvals: approve or reject one by one | `tgk-owner review` |
+| Add chats | `tgk-owner telegram-chats` to find IDs, then `tgk-owner do roster addas readonly team -1001234567890 0 30` (alias, chat ID, topic, days; `directed` for send after approval, `auto-10` for autonomous) |
+| What agents can do in a chat | `tgk-owner mode team readonly`, `tgk-owner mode team approval`, `tgk-owner mode team autonomous 10` |
+| History window | `tgk-owner do roster days team 90` (0 for all) |
+| Remove a chat | `tgk-owner do roster remove team` |
+| What agents can change | `tgk-owner do roster perm KEY LEVEL`, KEY one of `chats history sending autonomous edit delete forward schedule join groups`, LEVEL `0` off, `1` ask me, `2` allowed |
+| Autonomous ceiling | `tgk-owner do roster ceiling 10` |
+| Stop sending / resume | `tgk-owner do pilot stop`, `tgk-owner do pilot resume` |
+| Replace the owner key | `tgk-owner enroll ~/.tgk-owner/owner2`, then `tgk-owner rotate ~/.tgk-owner/owner2` (add `--uv` if enrolled with `--uv`) |
 
 Text from Telegram and from agents is shown with hidden, control and direction-changing characters escaped as `\u{...}`, so a message cannot look different from what will be sent, and cannot send escape sequences to your terminal.
 
