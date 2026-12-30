@@ -14,6 +14,7 @@
 #include "pilot_replay.hpp"
 #include "roster.hpp"
 #include <atomic>
+#include <thread>
 #include <charconv>
 #include <map>
 #include <sys/wait.h>
@@ -1325,11 +1326,20 @@ string searchResult(uid_t principal, Json args) {
   };
   vector<Row> rows;
   vector<string> searched;
+  set<string> cached; // chat head + id of every cached candidate, for deep
   vector<tuple<Scope, api::int53, string, string, Id>> deepTargets;
+  bool ranked = !o.recent && !o.terms.empty();
   {
     shared_lock guard(delivery);
     if (Shutdown::stopping() || !feed || !feed->fresh(continuousMs()))
       return R"({"isError":true,"content":[{"type":"text","text":"Unavailable"}]})";
+    struct Target {
+      Projection *view;
+      Scope scope;
+      string head;
+      vector<RankedHit> hits;
+    };
+    vector<Target> targets;
     for (auto &e : feed->scopes()) {
 #ifdef TG_READ_ONLY
       if (e.rules.scope.principal != principal)
@@ -1339,24 +1349,90 @@ string searchResult(uid_t principal, Json args) {
         continue;
       searched.push_back(e.alias);
       auto title = feed->title(e);
-      auto head =
-          "{\"chat\":" + quoteText(e.alias) +
-          (title.empty() ? string() : ",\"title\":" + quoteText(title)) + ",";
-      if (auto hits = e.view->search(e.rules.scope, o))
-        for (auto &h : *hits)
-          rows.push_back({h.rank, h.sent, head + h.json.substr(1)});
+      targets.push_back(
+          {e.view.get(), e.rules.scope,
+           "{\"chat\":" + quoteText(e.alias) +
+               (title.empty() ? string() : ",\"title\":" + quoteText(title)) +
+               ",",
+           {}});
       if (deep)
-        deepTargets.emplace_back(e.rules.scope, e.chat(), e.alias, head,
-                                 e.retentionSeconds);
+        deepTargets.emplace_back(e.rules.scope, e.chat(), e.alias,
+                                 targets.back().head, e.retentionSeconds);
     }
+    // Rank every chat at once (each has its own database), merge as before,
+    // then build snippets and JSON for the winners only.
+    // A failing chat (I/O error, corrupt page) fails this search as before,
+    // never the process: errors are carried out of the threads.
+    std::atomic<size_t> next{0};
+    std::mutex failedMutex;
+    std::exception_ptr failed;
+    auto work = [&]() noexcept {
+      try {
+        for (size_t i; (i = next++) < targets.size();)
+          if (auto hits = targets[i].view->rankTop(targets[i].scope, o))
+            targets[i].hits = std::move(*hits);
+      } catch (...) {
+        std::lock_guard g(failedMutex);
+        if (!failed)
+          failed = std::current_exception();
+        next = targets.size();
+      }
+    };
+    vector<thread> pool;
+    auto threads = min<size_t>(targets.size(),
+                               max(1u, thread::hardware_concurrency()));
+    for (size_t k = 1; k < threads; ++k) {
+      try {
+        pool.emplace_back(work);
+      } catch (const std::system_error &) {
+        break; // no more threads: the rest runs on this one
+      }
+    }
+    work();
+    for (auto &th : pool)
+      th.join();
+    if (failed)
+      std::rethrow_exception(failed);
+    struct Pick {
+      RankedHit hit;
+      size_t target;
+    };
+    vector<Pick> picks;
+    for (size_t i = 0; i < targets.size(); ++i)
+      for (auto &h : targets[i].hits)
+        picks.push_back({h, i});
+    stable_sort(picks.begin(), picks.end(), [&](const Pick &a, const Pick &b) {
+      if (ranked && a.hit.rank != b.hit.rank)
+        return a.hit.rank < b.hit.rank;
+      return a.hit.sent > b.hit.sent;
+    });
+    // Deep search may add rows, so keep every chat's candidates for the
+    // duplicate check below but render only what can still win.
+    vector<vector<Id>> ids(targets.size());
+    for (size_t k = 0; k < picks.size() && k < o.limit; ++k)
+      ids[picks[k].target].push_back(picks[k].hit.id);
+    vector<vector<string>> json(targets.size());
+    for (size_t i = 0; i < targets.size(); ++i)
+      if (!ids[i].empty())
+        json[i] = targets[i].view->render(targets[i].scope, o, ids[i]);
+    vector<size_t> used(targets.size());
+    for (size_t k = 0; k < picks.size() && k < o.limit; ++k) {
+      auto &t = targets[picks[k].target];
+      auto &text = json[picks[k].target][used[picks[k].target]++];
+      if (!text.empty())
+        rows.push_back({picks[k].hit.rank, picks[k].hit.sent,
+                        t.head + text.substr(1)});
+    }
+    // Every candidate, winner or not, counts as already found for deep.
+    for (auto &pk : picks)
+      cached.insert(targets[pk.target].head + "\"id\":\"" +
+                    to_string(pk.hit.id) + "\"");
   }
   // Server-side search for older history, one chat at a time, outside the
   // delivery lock. Results already in the cache are skipped.
   size_t deepFound = 0;
   if (deep) {
-    set<string> seen;
-    for (auto &r : rows)
-      seen.insert(r.json.substr(0, r.json.find(",\"text\"")));
+    auto &seen = cached;
     string text;
     for (auto &t : o.terms)
       text += (text.empty() ? "" : " ") + t;
@@ -1385,7 +1461,6 @@ string searchResult(uid_t principal, Json args) {
       }
     }
   }
-  bool ranked = !o.recent && !o.terms.empty();
   stable_sort(rows.begin(), rows.end(), [&](const Row &a, const Row &b) {
     if (ranked && a.rank != b.rank)
       return a.rank < b.rank;

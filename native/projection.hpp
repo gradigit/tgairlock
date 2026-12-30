@@ -410,6 +410,13 @@ public:
   auto search(Scope actor, const SearchOptions &o) {
     return history.search(actor, o);
   }
+  // search() in two steps, for merging many chats (see History::rankTop).
+  auto rankTop(Scope actor, const SearchOptions &o) {
+    return history.rankTop(actor, o);
+  }
+  auto render(Scope actor, const SearchOptions &o, const std::vector<Id> &ids) {
+    return history.render(actor, o, ids);
+  }
   bool ingest(const api::message &m, Id seq) {
     if (m.chat_id_ != chat || m.id_ <= 0)
       return false;
