@@ -15,7 +15,7 @@ Commands below are for bash or zsh. Read the [limits in the README](../README.md
 
 Every approval and settings change is signed by your owner key, and the worker accepts nothing else. An agent running as your Linux user can read your files and drive your terminal, but it cannot touch a security key: the key signs only after a physical touch, and the worker refuses any security-key signature without that touch. That is the same guarantee Touch ID gives on a Mac.
 
-Linux has no other common way to prove a person is present. A TPM key only checks a PIN, which an agent on your account could capture. If you have no security key, you can install an ordinary SSH key as a *weak* owner key. Do that only if you sign on a different machine from the one your agents run on (see [Remote owner](#remote-owner)).
+Linux has no other common way to prove a person is present. A TPM key only checks a PIN, which an agent on your account could capture. If you have no security key, you can install an ordinary SSH key as a *weak* owner key, but only by asking for it explicitly (`--weak`, `TGK_WEAK=1`). A weak key needs no touch: any program running as you on the machine that holds it can sign approvals, and so can anything that reaches it through SSH agent forwarding. Use one only on a machine where no agents run, and never forward it.
 
 One gap remains: a security key has no screen. An agent running as your user could alter what `tgk-owner` shows you, so you would approve something other than what you saw. The strongest setup is to run your agents as a [separate user](#3-install) (recommended) or to sign on another machine.
 
@@ -48,7 +48,7 @@ mkdir -m 700 ~/.tgk-owner
 ~/tgk/build/release/tgk-owner enroll ~/.tgk-owner/owner
 ```
 
-Touch the key when it blinks. This creates `owner` (a handle that only works with your security key) and `owner.pub`. Add `--uv` to also require the key's PIN or fingerprint on every signature, or `--software` for a weak owner key without a security key.
+Touch the key when it blinks. This creates `owner` (a handle that only works with your security key) and `owner.pub`. Add `--uv` to also require the key's PIN or fingerprint on every signature, or `--software` for a weak owner key without a security key (see the warning above; installing it then needs `TGK_WEAK=1`).
 
 ## 3. Install
 
@@ -142,7 +142,7 @@ ssh-add ~/.tgk-owner/owner   # on your laptop: load the key into your agent
 ssh -A you@server
 ```
 
-Then point `TGK_OWNER_KEY` on the server at the public key file (`owner.pub`); `ssh-keygen` signs through the forwarded agent and the touch happens on your laptop. A weak owner key is reasonable only in this setup, with the key on the other machine.
+Then point `TGK_OWNER_KEY` on the server at the public key file (`owner.pub`); `ssh-keygen` signs through the forwarded agent and the touch happens on your laptop. Only do this with a security key: a forwarded agent can be used by any program running as you on the server, and with a security key it still cannot sign without your touch. Never forward a weak key.
 
 ## Update
 

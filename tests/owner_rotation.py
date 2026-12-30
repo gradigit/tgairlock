@@ -46,5 +46,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as root:
     os.chmod(record, 0o600)
     open(record, "w").write(" ".join(text) + "\n")
     p = subprocess.run(args, capture_output=True, text=True, timeout=8, input="")
-    assert p.returncode == 1 and "invalid" in p.stderr, (p.returncode, p.stderr)
+    # Refused without starting, and exit 0 so launchd and systemd do not
+    # restart it in a loop (restarting cannot fix the record).
+    assert p.returncode == 0 and "invalid" in p.stderr and "Stopping" in p.stderr, (p.returncode, p.stderr)
 print("Owner key rotation: proof required, old key retired, tampered record refused passed")

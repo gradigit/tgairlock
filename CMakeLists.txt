@@ -84,12 +84,11 @@ add_test(NAME cli COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test
 set_tests_properties(cli PROPERTIES TIMEOUT 30)
 add_library(owner_crypto INTERFACE)
 target_include_directories(owner_crypto INTERFACE src)
+# On Linux the global OpenSSL link above covers owner signatures too.
 if(APPLE)
   find_library(SECURITY_FRAMEWORK Security REQUIRED)
   find_library(CF_FRAMEWORK CoreFoundation REQUIRED)
   target_link_libraries(owner_crypto INTERFACE ${SECURITY_FRAMEWORK} ${CF_FRAMEWORK})
-else()
-  target_link_libraries(owner_crypto INTERFACE OpenSSL::Crypto)
 endif()
 target_link_libraries(tgkd PRIVATE owner_crypto)
 target_link_libraries(tgk-mcp PRIVATE owner_crypto)

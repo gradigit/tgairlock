@@ -2791,10 +2791,13 @@ int main(int argc, char **argv) {
       if (auto pub = loadRotation(rotationFile))
         signing = *pub;
     } catch (...) {
-      // Never fall back to the replaced key.
+      // Never fall back to the replaced key. Exit 0 like an interactive
+      // login: restarting cannot fix it, so launchd and systemd stay down.
       cerr << "The saved owner key change in " << rotationFile
-           << " is invalid. Stopping." << endl;
-      return 1;
+           << " is invalid (made by another version, or damaged). The owner "
+              "must replace the key or set up again. Stopping."
+           << endl;
+      return 0;
     }
   }
 #endif

@@ -60,13 +60,11 @@ std::string fingerprint(const Action &a) {
     throw std::length_error("action too large");
   s += std::to_string(a.bytes.size()) + ":";
   // Preserve the v1 length-prefixed wire image without building a second
-  // multi-megabyte string for the file and suffix.
+  // multi-megabyte string for the file and suffix: stream it in pieces.
   Sha256 hash;
-  if (!a.bytes.empty()) {
-    hash.update(s);
-    hash.update({reinterpret_cast<const char *>(a.bytes.data()), a.bytes.size()});
-    s.clear();
-  }
+  hash.update(s);
+  hash.update(a.bytes);
+  s.clear();
   if (a.replyContext) {
     if (a.replyContext->size() > 16384)
       throw std::length_error("reply context too large");
@@ -93,10 +91,7 @@ std::string fingerprint(const Action &a) {
   }
   if (a.scheduleAt)
     s += "schedule/" + std::to_string(a.scheduleAt);
-  if (a.bytes.empty())
-    return sha256(s);
-  if (!s.empty())
-    hash.update(s);
+  hash.update(s);
   return hash.hex();
 }
 Outbox::Outbox(const char *path, Rules r, Transport t, BeginCheck check,

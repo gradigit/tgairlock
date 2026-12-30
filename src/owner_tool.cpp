@@ -16,17 +16,20 @@
 //                            what agents can do in a chat (as the app does)
 //     telegram-chats         your Telegram chats, to add with
 //                            do roster addas MODE ALIAS CHAT_ID TOPIC DAYS
-//     rotate NEW_KEY [--uv]  replace the owner key (proof by the new key);
-//                            --uv if it was enrolled with --uv
+//     rotate NEW_KEY [--uv|--weak]  replace the owner key (proof by the
+//                            new key); --uv if enrolled with --uv
 //   tgk-owner enroll KEY [--uv | --software]   create a key, print pin
-//   tgk-owner pin KEY.pub [--uv]               print the pin of a key
+//   tgk-owner pin KEY.pub [--uv|--weak]        print the pin of a key
+//     (an ordinary SSH key needs --weak: it removes the touch requirement)
 // Defaults: --socket and --key from TGK_SOCKET and TGK_OWNER_KEY,
 // --service-uid from TGK_WORKER_UID or the tgk user.
 //
-// Test fixture interface (same as tests/persistent.swift):
+// Test fixture interface, built only into owner_tool_fixture (same as
+// tests/persistent.swift):
 //   tgk-owner COMMAND [--then COMMAND] --attach-pilot SOCKET KEY [UID]
 //   tgk-owner enroll KEY        (software key in fixture builds)
 //   tgk-owner rotate-proof KEY
+#include "access.hpp"
 #include "digest.hpp"
 #include "worker_peer.hpp"
 #include "owner_key.hpp"
@@ -47,9 +50,6 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#ifndef __APPLE__
-#include <sys/xattr.h>
-#endif
 #include <unistd.h>
 #include <vector>
 extern char **environ;
@@ -141,17 +141,6 @@ string base64Decode(string_view in) {
 // ACL, and a regular file owned by us, mode 0600, one link, no extra ACL,
 // 1 to 4096 bytes. A public key file (for signing through ssh-agent) may be
 // 0644. With `creating`, the file must not exist yet.
-bool noAcl(const string &path) {
-#ifdef __APPLE__
-  return true;
-#else
-  for (auto name : {"system.posix_acl_access", "system.posix_acl_default"})
-    if (lgetxattr(path.c_str(), name, nullptr, 0) >= 0 ||
-        (errno != ENODATA && errno != ENOTSUP))
-      return false;
-  return true;
-#endif
-}
 void checkKeyFile(const string &path, bool creating = false) {
   auto slash = path.rfind('/');
   need(path.starts_with("/") && path.find('\0') == path.npos &&
@@ -165,7 +154,8 @@ void checkKeyFile(const string &path, bool creating = false) {
   need(dir >= 0, "owner key folder must be a real folder, not a link");
   struct stat st{};
   bool ok = !fstat(dir, &st) && st.st_uid == geteuid() &&
-            (st.st_mode & 07777) == 0700 && noAcl(parent);
+            (st.st_mode & 07777) == 0700 &&
+            ipc::noExtendedAcl(parent.c_str(), st);
   if (ok && creating) {
     ok = fstatat(dir, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0 &&
          errno == ENOENT;
@@ -183,21 +173,46 @@ void checkKeyFile(const string &path, bool creating = false) {
        st.st_uid == geteuid() && st.st_nlink == 1 &&
        ((st.st_mode & 07777) == 0600 ||
         (pub && (st.st_mode & 07777) == 0644)) &&
-       noAcl(path) && st.st_size >= 1 && st.st_size <= 4096;
+       ipc::noExtendedAcl(path.c_str(), st) && st.st_size >= 1 &&
+       st.st_size <= 4096;
   if (fd >= 0)
     close(fd);
   need(ok, "owner key must be yours, mode 0600, in a folder with mode 0700, "
            "with no links or extra ACLs");
 }
+// How a key is pinned: a security key (touch), one that also needs its PIN
+// or fingerprint, or an ordinary key accepted only on explicit request.
+enum class KeyKind { security, uv, weak };
+KeyKind keyOption(const string &option) {
+  if (option.empty())
+    return KeyKind::security;
+  if (option == "--uv")
+    return KeyKind::uv;
+  if (option == "--weak")
+    return KeyKind::weak;
+  throw Failure("unknown key option (use --uv or --weak)");
+}
+const char *weakWarning =
+    "WARNING: this owner key needs no touch. Any program running as you can "
+    "sign approvals with it, and so can anything that reaches it through SSH "
+    "agent forwarding. Use it only if it lives on another machine and is "
+    "never forwarded.";
 // The pin the worker is installed with, from an OpenSSH public key file.
-string pinOf(const string &pubPath, bool userVerified) {
+string pinOf(const string &pubPath, KeyKind kind) {
   istringstream in(readFile(pubPath, 16384));
   string type, b64;
   in >> type >> b64;
   auto blob = base64Decode(b64);
   bool security = type.starts_with("sk-");
-  need(security || !userVerified, "--uv needs a security key");
-  string pin = (security ? (userVerified ? "uv-" : "") : "weak-") +
+  if (security)
+    need(kind != KeyKind::weak, "a security key cannot be pinned as weak");
+  else
+    need(kind == KeyKind::weak,
+         "not a security key: tgk accepts it only with --weak, which removes "
+         "the touch that keeps agents from approving");
+  if (kind == KeyKind::weak)
+    cerr << weakWarning << "\n";
+  string pin = (security ? (kind == KeyKind::uv ? "uv-" : "") : "weak-") +
                owner::ssh::hex(blob);
   // Parse it the way the worker will.
   owner::ssh::Key check(pin);
@@ -247,7 +262,9 @@ string signMessage(const string &key, const string &message) {
 // --- owner socket ------------------------------------------------------------
 class Channel {
   int fd = -1;
-  string key, nonce;
+  string socketPath, key, nonce;
+  uid_t service;
+  std::chrono::steady_clock::time_point nonceTime;
   void sendFrame(string v) {
     need(!v.empty() && v.size() <= 65536, "request too large");
     need(ipc::sendFrame(fd, v, 65536), "worker disconnected");
@@ -258,15 +275,13 @@ class Channel {
     return *f;
   }
   string signature(const string &command) {
-    need(nonce.size() == 64 &&
-             nonce.find_first_not_of("0123456789abcdef") == nonce.npos,
-         "invalid nonce");
     return signMessage(key, owner::payload(nonce, command));
   }
 
 public:
-  Channel(const string &socketPath, string keyPath, uid_t service)
-      : key(std::move(keyPath)) {
+  void open() {
+    if (fd >= 0)
+      close(fd);
     auto endpoint = socketPath + ".owner";
     auto addr = ipc::address(endpoint);
     need(socketPath.starts_with("/") && addr.has_value(), "invalid socket path");
@@ -281,6 +296,42 @@ public:
          "cannot reach the worker (check the socket and --service-uid)");
     nonce = receive();
     sendFrame(signature("open"));
+    // "open" used that nonce and the worker sends the next one with its
+    // first reply, so the next signed command must fetch it first.
+    nonceTime = {};
+  }
+  // A query, reopening the session once if the worker closed it (idle).
+  string retrying(const string &frame) {
+    try {
+      return exchange(frame);
+    } catch (const Failure &) {
+      open();
+      return exchange(frame);
+    }
+  }
+  // The worker's nonce is single-use and expires 60 s after it was sent;
+  // the Control Panel keeps it fresh by listing every second. Before
+  // signing, fetch a new one if it is more than 30 s old (a slow read or
+  // touch), reconnecting if the idle session was closed.
+  void freshNonce() {
+    if (std::chrono::steady_clock::now() - nonceTime > std::chrono::seconds(30))
+      retrying("list");
+  }
+  string exchange(const string &frame) {
+    sendFrame(frame);
+    auto reply = receive();
+    simdjson::dom::parser parser;
+    auto doc = parser.parse(reply);
+    string_view next;
+    need(!doc["nonce"].get(next), "invalid reply");
+    nonce = string(next);
+    nonceTime = std::chrono::steady_clock::now();
+    return reply;
+  }
+
+  Channel(string path, string keyPath, uid_t worker)
+      : socketPath(std::move(path)), key(std::move(keyPath)), service(worker) {
+    open();
   }
   ~Channel() {
     if (fd >= 0)
@@ -291,27 +342,37 @@ public:
     if (command == "list" || command == "directory" ||
         command.starts_with("select ") || command.starts_with("preview ") ||
         command.starts_with("details "))
-      sendFrame(command);
-    else
-      sendFrame(signature(command) + ":" + command);
-    auto reply = receive();
-    simdjson::dom::parser parser;
-    auto doc = parser.parse(reply);
-    string_view next;
-    need(!doc["nonce"].get(next), "invalid reply");
-    nonce = string(next);
-    return reply;
+      return retrying(command);
+    freshNonce();
+    return exchange(signature(command) + ":" + command);
   }
 };
 
 // --- display -----------------------------------------------------------------
 using simdjson::dom::element;
 // Every string from the worker passes through reviewText before printing.
+// A field shown on one line also escapes line breaks, so text from Telegram
+// or an agent cannot start a line that looks like the tool's own output.
 string text(element e, string_view field) {
   string_view v;
   if (e[field].get(v))
     return "";
-  return tg::reviewText(v);
+  string out = tg::reviewText(v), flat;
+  for (char c : out)
+    flat += c == '\n' ? string("\\u{000A}") : string(1, c);
+  return flat;
+}
+// Multi-line text (a message, the message it acts on, a request's reason):
+// every continuation line starts with "| " under the label, so nothing in
+// it can pass for a separate item.
+string block(element e, string_view field, const string &indent) {
+  string_view v;
+  if (e[field].get(v))
+    return "";
+  string out;
+  for (char c : tg::reviewText(v))
+    out += c == '\n' ? "\n" + indent + "| " : string(1, c);
+  return out;
 }
 bool has(element e, string_view field) {
   string_view v;
@@ -371,8 +432,9 @@ void printItem(element i) {
   if (hasTarget(i))
     cout << "    " << contextLabel(i) << ": "
          << (has(i, "replyContext")
-                 ? (text(i, "replyContext").empty() ? "(media without text)"
-                                                    : text(i, "replyContext"))
+                 ? (text(i, "replyContext").empty()
+                        ? "(media without text)"
+                        : block(i, "replyContext", "      "))
                  : "ORIGINAL UNAVAILABLE")
          << "\n";
   if (auto when = number(i, "scheduleAt"))
@@ -388,7 +450,7 @@ void printItem(element i) {
   if (auto t = text(i, "target"); !t.empty() && t != "0")
     cout << "    target message: " << t << "\n";
   cout << "    " << (text(i, "operation") == "edit" ? "new text" : "text")
-       << ": " << text(i, "text") << "\n";
+       << ": " << block(i, "text", "      ") << "\n";
 }
 void printItems(element snap) {
   simdjson::dom::array items;
@@ -419,7 +481,7 @@ void printRequests(element snap) {
            << ")";
     if (auto t = text(r, "title"); !t.empty())
       cout << " [" << t << "]";
-    cout << "\n    reason: " << text(r, "reason") << "\n";
+    cout << "\n    reason: " << block(r, "reason", "      ") << "\n";
   }
 }
 void printStatus(const string &reply) {
@@ -452,9 +514,30 @@ bool confirm(const string &question) {
   getline(cin, answer);
   return answer == "y" || answer == "yes";
 }
+// Pilot and offline workers take "pilot "/"offline " commands; the
+// simulation takes bare ones, as the Control Panel's simulation view sends.
+bool isPilot(element snap) {
+  string_view p;
+  return !snap["pilot"].get(p);
+}
 string pilotPrefix(element snap) {
   string_view p;
-  return !snap["pilot"].get(p) && p == "offline" ? "offline " : "pilot ";
+  if (snap["pilot"].get(p))
+    return "";
+  return p == "offline" ? "offline " : "pilot ";
+}
+// Whether the selected chat sends after one approval ("directed").
+bool directed(element snap) {
+  string_view mode;
+  return !snap["pilotMode"].get(mode) && mode == "directed";
+}
+string rejectCommand(element snap, const string &id) {
+  return pilotPrefix(snap) + "reject " + id;
+}
+// Print a reply and turn "accepted" into the exit status.
+int report(const string &reply) {
+  printStatus(reply);
+  return accepted(reply) ? 0 : 1;
 }
 // The selected chat's entry in the chat list.
 optional<element> selectedScope(element snap) {
@@ -472,12 +555,14 @@ optional<element> selectedScope(element snap) {
 // Same conditions under which the Control Panel enables Approve
 // (SettingsAppView ApprovalCard.usable); empty if it may be approved.
 string notApprovable(element snap, element item) {
+  if (!isPilot(snap)) // the simulation has no chat list to check against
+    return "";
   auto scope = selectedScope(snap);
   if (!scope)
     return "its chat is not selected";
   string_view mode;
-  bool directed = !snap["pilotMode"].get(mode) && mode == "directed";
-  if (!directed && mode != "confirmed")
+  if (!directed(snap) &&
+      (snap["pilotMode"].get(mode) || mode != "confirmed"))
     return "the chat is read only";
   if (flag(snap, "stopped"))
     return "sending is stopped";
@@ -495,13 +580,13 @@ string notApprovable(element snap, element item) {
 }
 // approve: the same command the Control Panel sends for the shown item.
 string approveCommand(element snap, element item) {
-  string_view mode;
-  bool directed = !snap["pilotMode"].get(mode) && mode == "directed";
   string_view stage;
   if (item["stage"].get(stage))
     stage = {};
-  return pilotPrefix(snap) + (directed ? string("submit") : string(stage)) +
-         (has(item, "fileName") ? "file" : "") + " " + text(item, "id");
+  // The simulation takes the bare stage (ProposalView); pilots add "file".
+  return pilotPrefix(snap) + (directed(snap) ? string("submit") : string(stage)) +
+         (isPilot(snap) && has(item, "fileName") ? "file" : "") + " " +
+         text(item, "id");
 }
 // Approve one waiting agent request as the Control Panel does: sending
 // modes are the owner's own policy change, made first; the worker applies
@@ -556,90 +641,109 @@ string approveRequest(Channel &ch, const string &id) {
   }
   throw Failure("no such waiting request");
 }
-int review(Channel &ch) {
+// Ask approve, then reject; returns what happened, for the transcript.
+string decide(Channel &ch, const string &yes, const string &no,
+              const string &blocked = "") {
+  if (!blocked.empty())
+    cout << "cannot be approved (" << blocked << "). ";
+  if (blocked.empty() && confirm("approve?"))
+    return accepted(ch.request(yes)) ? "approved\n" : "refused\n";
+  if (confirm("reject it?"))
+    return accepted(ch.request(no)) ? "rejected\n" : "refused\n";
+  return "";
+}
+void reviewActions(Channel &ch, const string &list) {
   simdjson::dom::parser parser;
-  element snap = parser.parse(ch.request("list"));
+  element snap = parser.parse(list);
+  // A pilot worker lists pending actions per selected chat; the simulation
+  // lists them all in this snapshot (an empty id).
+  vector<string> chatIds;
   simdjson::dom::array chats;
   if (!snap["reader"].get(chats)) {
-    vector<string> ids;
     for (auto c : chats)
       if (number(c, "pending"))
-        ids.push_back(text(c, "id"));
-    for (auto &id : ids) {
-      simdjson::dom::parser p2;
-      element s2 = p2.parse(ch.request("select " + id));
-      simdjson::dom::array items;
-      if (s2["items"].get(items))
-        continue;
-      struct Todo {
-        string yes, no, blocked;
-      };
-      vector<Todo> todo;
-      for (auto i : items) {
-        printItem(i);
-        todo.push_back({approveCommand(s2, i),
-                        pilotPrefix(s2) + "reject " + text(i, "id"),
-                        notApprovable(s2, i)});
-      }
-      for (auto &t : todo) {
-        cout << "Action " << t.yes.substr(t.yes.rfind(' ') + 1) << ": ";
-        if (!t.blocked.empty())
-          cout << "cannot be approved (" << t.blocked << "). ";
-        if (t.blocked.empty() && confirm("approve?"))
-          cout << (accepted(ch.request(t.yes)) ? "approved\n" : "refused\n");
-        else if (confirm("reject it?"))
-          cout << (accepted(ch.request(t.no)) ? "rejected\n" : "refused\n");
-      }
+        chatIds.push_back(text(c, "id"));
+  } else {
+    chatIds.push_back("");
+  }
+  for (auto &chat : chatIds) {
+    auto reply = chat.empty() ? list : ch.request("select " + chat);
+    simdjson::dom::parser p2;
+    element s2 = p2.parse(reply);
+    simdjson::dom::array items;
+    if (s2["items"].get(items))
+      continue;
+    struct Todo {
+      string id, yes, no, blocked;
+    };
+    vector<Todo> todo;
+    for (auto i : items) {
+      printItem(i);
+      auto id = text(i, "id");
+      todo.push_back({id, approveCommand(s2, i), rejectCommand(s2, id),
+                      notApprovable(s2, i)});
+    }
+    for (auto &t : todo) {
+      cout << "Action " << t.id << ": ";
+      cout << decide(ch, t.yes, t.no, t.blocked);
     }
   }
+}
+void reviewRequests(Channel &ch, const string &list) {
+  simdjson::dom::parser parser;
+  element snap = parser.parse(list);
   simdjson::dom::array requests;
-  if (!snap["requests"].get(requests)) {
-    vector<string> ids;
-    printRequests(snap);
-    for (auto r : requests)
-      if (waiting(r))
-        ids.push_back(text(r, "request_id"));
-    for (auto &id : ids) {
-      cout << "Request " << id << ": ";
-      if (confirm("approve?"))
-        cout << (accepted(approveRequest(ch, id)) ? "approved\n" : "refused\n");
-      else if (confirm("reject it?"))
-        cout << (accepted(ch.request("request reject " + id)) ? "rejected\n"
-                                                               : "refused\n");
-    }
+  if (snap["requests"].get(requests))
+    return;
+  printRequests(snap);
+  vector<string> requestIds;
+  for (auto r : requests)
+    if (waiting(r))
+      requestIds.push_back(text(r, "request_id"));
+  for (auto &id : requestIds) {
+    cout << "Request " << id << ": ";
+    if (confirm("approve?"))
+      cout << (accepted(approveRequest(ch, id)) ? "approved\n" : "refused\n");
+    else if (confirm("reject it?"))
+      cout << (accepted(ch.request("request reject " + id)) ? "rejected\n"
+                                                             : "refused\n");
   }
+}
+int review(Channel &ch) {
+  auto list = ch.request("list");
+  reviewActions(ch, list);
+  reviewRequests(ch, list);
   return 0;
 }
 int enroll(const string &path, const string &option) {
 #ifdef TG_OWNER_FIXTURE
   (void)option;
-  string kind = "software";
+  auto kind = KeyKind::weak; // tests use software keys
 #else
-  string kind = option == "--software" ? "software"
-                : option == "--uv"     ? "uv"
-                                       : "security";
+  auto kind = option == "--software" ? KeyKind::weak : keyOption(option);
+  need(option != "--weak", "unknown enroll option (use --uv or --software)");
 #endif
   checkKeyFile(path, true);
   vector<string> args{sshKeygen(), "-q", "-f", path, "-C", "tgk owner"};
-  if (kind == "software") {
+  if (kind == KeyKind::weak) {
     args.insert(args.end(), {"-t", "ed25519"});
 #ifdef TG_OWNER_FIXTURE
     args.insert(args.end(), {"-N", ""});
 #endif
   } else {
     args.insert(args.end(), {"-t", "ecdsa-sk", "-N", ""});
-    if (kind == "uv")
+    if (kind == KeyKind::uv)
       args.insert(args.end(), {"-O", "verify-required"});
     cerr << "Touch your security key when it blinks.\n";
   }
   need(runProgram(args, true) == 0, "ssh-keygen could not create the key");
   checkKeyFile(path);
-  cout << pinOf(path + ".pub", kind == "uv") << "\n";
+  cout << pinOf(path + ".pub", kind) << "\n";
   return 0;
 }
 // Proof for `owner rotate PUB SIG`: the new key signs its own pin.
-pair<string, string> rotationProof(const string &key, bool userVerified) {
-  auto pub = pinOf(key + ".pub", userVerified);
+pair<string, string> rotationProof(const string &key, KeyKind kind) {
+  auto pub = pinOf(key + ".pub", kind);
   return {pub, signMessage(key, owner::rotationPayload(pub))};
 }
 // The worker's UID is the only identity Linux can check, so take it from
@@ -652,6 +756,7 @@ uid_t workerUid() {
     return pw->pw_uid;
   throw Failure("no worker user: set TGK_WORKER_UID or --service-uid");
 }
+#ifdef TG_OWNER_FIXTURE
 int fixture(vector<string> &w) {
   // COMMAND [--then COMMAND] --attach-pilot SOCKET KEY [UID]
   size_t at = 0;
@@ -690,6 +795,7 @@ int fixture(vector<string> &w) {
   cout << reply << "\n";
   return 0;
 }
+#endif
 } // namespace
 
 int main(int argc, char **argv) try {
@@ -702,23 +808,27 @@ int main(int argc, char **argv) try {
             "ID|mode ALIAS MODE [N]|telegram-chats|do WORDS|json WORDS|rotate "
             "NEW_KEY\n"
             "       tgk-owner enroll KEY [--uv|--software]\n"
-            "       tgk-owner pin KEY.pub [--uv]\n";
+            "       tgk-owner pin KEY.pub [--uv|--weak]\n";
     return 2;
   }
   if (w[0] == "enroll" && (w.size() == 2 || w.size() == 3))
     return enroll(w[1], w.size() == 3 ? w[2] : "");
   if (w[0] == "pin" && (w.size() == 2 || w.size() == 3)) {
-    cout << pinOf(w[1], w.size() == 3 && w[2] == "--uv") << "\n";
+    cout << pinOf(w[1], keyOption(w.size() == 3 ? w[2] : "")) << "\n";
     return 0;
   }
+#ifdef TG_OWNER_FIXTURE
+  // Test fixture interface only; the installed tool never attaches to a
+  // worker running as the owner's own user.
   if (w[0] == "rotate-proof" && w.size() == 2) {
-    auto [pub, proof] = rotationProof(w[1], false);
+    auto [pub, proof] = rotationProof(w[1], KeyKind::weak);
     cout << pub << " " << proof << "\n";
     return 0;
   }
   for (auto &a : w)
     if (a.starts_with("--attach-"))
       return fixture(w);
+#endif
 
   string socketPath = getenv("TGK_SOCKET") ? getenv("TGK_SOCKET") : "";
   string key = getenv("TGK_OWNER_KEY") ? getenv("TGK_OWNER_KEY") : "";
@@ -742,15 +852,15 @@ int main(int argc, char **argv) try {
   need(service || worker != geteuid(),
        "the worker must run as its own user (pass --service-uid to override)");
   Channel ch(socketPath, key, worker);
-  auto list = ch.request("list");
   const auto &cmd = w[0];
   if (cmd == "status") {
-    printStatus(list);
+    printStatus(ch.request("list"));
     return 0;
   }
   if (cmd == "review")
     return review(ch);
   if ((cmd == "approve" || cmd == "reject") && w.size() == 2) {
+    auto list = ch.request("list");
     simdjson::dom::parser parser;
     element snap = parser.parse(list);
     simdjson::dom::array items;
@@ -762,18 +872,15 @@ int main(int argc, char **argv) try {
             auto why = notApprovable(snap, i);
             need(why.empty(), ("cannot be approved: " + why).c_str());
           }
-          auto command = cmd == "approve"
-                             ? approveCommand(snap, i)
-                             : pilotPrefix(snap) + "reject " + w[1];
-          auto reply = ch.request(command);
-          printStatus(reply);
-          return accepted(reply) ? 0 : 1;
+          return report(ch.request(cmd == "approve" ? approveCommand(snap, i)
+                                                    : rejectCommand(snap, w[1])));
         }
     cerr << "No such pending action in the selected chat (select it with: do "
             "select CHAT_ID)\n";
     return 1;
   }
   if (cmd == "mode" && (w.size() == 3 || w.size() == 4)) {
+    auto list = ch.request("list");
     simdjson::dom::parser parser;
     element snap = parser.parse(list);
     simdjson::dom::array chats;
@@ -833,29 +940,24 @@ int main(int argc, char **argv) try {
            << "\n";
     return 0;
   }
-  if (cmd == "rotate" && (w.size() == 2 || (w.size() == 3 && w[2] == "--uv"))) {
-    auto [pub, proof] = rotationProof(w[1], w.size() == 3);
-    auto reply = ch.request("owner rotate " + pub + " " + proof);
-    printStatus(reply);
-    if (accepted(reply))
+  if (cmd == "rotate" && (w.size() == 2 || w.size() == 3)) {
+    auto [pub, proof] = rotationProof(w[1], keyOption(w.size() == 3 ? w[2] : ""));
+    auto status = report(ch.request("owner rotate " + pub + " " + proof));
+    if (status == 0)
       cout << "Owner key replaced. Use " << w[1]
            << " from now on: set TGK_OWNER_KEY in "
               "~/.config/tgk/owner.env.\n";
-    return accepted(reply) ? 0 : 1;
+    return status;
   }
-  if (cmd == "request" && w.size() == 3 && w[1] == "approve") {
-    auto reply = approveRequest(ch, w[2]);
-    printStatus(reply);
-    return accepted(reply) ? 0 : 1;
-  }
+  if (cmd == "request" && w.size() == 3 && w[1] == "approve")
+    return report(approveRequest(ch, w[2]));
   if ((cmd == "do" || cmd == "json" || cmd == "request") && w.size() >= 2) {
     auto command = cmd == "request" ? joinWords(w, 0) : joinWords(w, 1);
     auto reply = ch.request(command);
-    if (cmd == "json")
-      // Raw JSON for scripts; on a terminal, escape what could control it.
-      cout << (isatty(STDOUT_FILENO) ? tg::reviewText(reply) : reply) << "\n";
-    else
-      printStatus(reply);
+    if (cmd != "json")
+      return report(reply);
+    // Raw JSON for scripts; on a terminal, escape what could control it.
+    cout << (isatty(STDOUT_FILENO) ? tg::reviewText(reply) : reply) << "\n";
     return accepted(reply) ? 0 : 1;
   }
   cerr << "Unknown command\n";

@@ -59,8 +59,14 @@ inline bool workerCode(int fd, std::string_view digest) {
 #else
 // Linux has no code-signing identity for a socket peer (/proc/PID/exe can be
 // changed by the process itself), so a pinned build hash cannot be checked.
-// Refuse instead of silently ignoring it; the worker's UID is the check.
+// Clients refuse --worker-cdhash when parsing (canPinBuild); the worker's
+// UID is the check.
 inline bool workerCode(int, std::string_view) { return false; }
+#endif
+#ifdef __APPLE__
+inline constexpr bool canPinBuild = true;
+#else
+inline constexpr bool canPinBuild = false;
 #endif
 enum class Connection { ready, unavailable, rejected };
 inline Connection connectWorker(int fd, const sockaddr_un &addr, uid_t service,
