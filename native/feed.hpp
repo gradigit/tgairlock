@@ -1,4 +1,5 @@
 #pragma once
+#include <ctime>
 #include "projection.hpp"
 #include <functional>
 #include <map>
@@ -352,6 +353,18 @@ public:
   }
   void poll(Id nowMs) {
     bool gap = lastPoll && !fresh(nowMs);
+    // Each gap hides every chat until it reloads; say how long the loop
+    // stalled, with the time, so resets can be traced to their cause.
+    if (gap && authorized && connected) {
+      auto now = std::time(nullptr);
+      std::tm local{};
+      char when[32] = "?";
+      if (localtime_r(&now, &local))
+        std::strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", &local);
+      notes.push_back(std::string(when) + " Account loop stalled for " +
+                      std::to_string(nowMs - lastPoll) +
+                      " ms; resynchronizing all chats.");
+    }
     lastPoll = nowMs;
     if (authorized && connected && (gap || (retryAt && nowMs >= retryAt))) {
       recovering = true;

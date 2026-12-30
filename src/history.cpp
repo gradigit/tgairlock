@@ -113,6 +113,10 @@ History::History(Rules r, Id ttl, unsigned rows, Id (*clock)(),
     revoke();
     return;
   }
+  // change_message re-indexes only when the text or metadata really changed:
+  // a reload resends known messages with a new sequence number, and
+  // rewriting their index entries under the delivery lock stalled the
+  // account loop into resynchronizing every chat.
   auto rc = sqlite3_exec(db, R"(
  PRAGMA temp_store=MEMORY;
  PRAGMA journal_mode=WAL;
@@ -126,7 +130,7 @@ History::History(Rules r, Id ttl, unsigned rows, Id (*clock)(),
  CREATE TRIGGER IF NOT EXISTS remove_message AFTER DELETE ON m WHEN old.body IS NOT NULL BEGIN
  DELETE FROM ft WHERE rowid=old.id; END;
  DROP TRIGGER IF EXISTS change_message;
- CREATE TRIGGER change_message AFTER UPDATE OF body,meta ON m BEGIN
+ CREATE TRIGGER change_message AFTER UPDATE OF body,meta ON m WHEN old.body IS NOT new.body OR old.meta IS NOT new.meta BEGIN
  DELETE FROM ft WHERE rowid=old.id;
  INSERT INTO ft(rowid,body,extra) SELECT new.id,new.body,coalesce(json_extract(new.meta,'$.file_name'),'')||' '||coalesce(json_extract(new.meta,'$.sender'),'') WHERE new.body IS NOT NULL; END;
  )",
@@ -432,12 +436,22 @@ Id History::oldest() {
              ? Id(sqlite3_column_int64(q.s, 0))
              : 0;
 }
-std::optional<std::vector<SearchHit>> History::search(Scope scope,
-                                                      const SearchOptions &o) {
-  std::lock_guard guard(mutex);
-  if (!authorized(scope) || !o.limit || o.limit > 200)
-    return {};
-  purgeLocked();
+namespace {
+// SQLite's memory statistics take one global lock on every allocation, which
+// serializes searches running on many chats at once. Nothing reads them.
+// Must run before SQLite initializes; later it is refused harmlessly.
+[[maybe_unused]] const int noMemoryStatistics =
+    sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 0);
+// One search, as SQL pieces: the FTS match (ranked), the filters on the
+// message row and their bound values (?5 onwards; ?1 match, ?2 after,
+// ?3 before, ?4 limit).
+struct SearchPlan {
+  bool ranked = false, stream = false;
+  std::string match, where;
+  std::vector<std::string> binds;
+};
+std::optional<SearchPlan> planSearch(const SearchOptions &o) {
+  SearchPlan p;
   // Trigram matching needs three characters; shorter terms use substring
   // checks on the same text so "MM" or "앱" still work.
   std::vector<std::string> longTerms, shortTerms;
@@ -448,105 +462,193 @@ std::optional<std::vector<SearchHit>> History::search(Scope scope,
         t.begin(), t.end(), [](unsigned char c) { return (c & 192) != 128; });
     (chars >= 3 ? longTerms : shortTerms).push_back(t);
   }
-  bool ranked = !longTerms.empty() && !(o.any && !shortTerms.empty());
-  std::string match;
-  if (ranked)
+  p.ranked = !longTerms.empty() && !(o.any && !shortTerms.empty());
+  if (p.ranked)
     for (auto &t : longTerms) {
-      if (!match.empty())
-        match += o.any ? " OR " : " AND ";
-      match += '"';
+      if (!p.match.empty())
+        p.match += o.any ? " OR " : " AND ";
+      p.match += '"';
       for (char c : t)
-        match += c == '"' ? std::string("\"\"") : std::string(1, c);
-      match += '"';
+        p.match += c == '"' ? std::string("\"\"") : std::string(1, c);
+      p.match += '"';
     }
   std::string text = "(coalesce(m.body,'')||' "
                      "'||coalesce(json_extract(m.meta,'$.file_name'),'')||' "
                      "'||coalesce(json_extract(m.meta,'$.sender'),''))";
-  std::string sql =
-      ranked
-          ? "SELECT json_patch(json_object('id',cast(m.id as "
-            "text),'text',m.body,"
-            "'snippet',snippet(ft,-1,'[',']','…',64)),coalesce(m.meta,'{}')),"
-            "bm25(ft,1.0,2.0),coalesce(m.sent,0),m.id FROM ft JOIN m ON "
-            "m.id=ft.rowid "
-            "WHERE ft MATCH ?1 AND m.body IS NOT NULL"
-          : "SELECT json_patch(json_object('id',cast(m.id as "
-            "text),'text',m.body),"
-            "coalesce(m.meta,'{}')),0.0,coalesce(m.sent,0),m.id FROM m WHERE m.body "
-            "IS NOT NULL";
-  std::vector<std::string> binds;
-  auto loose = ranked ? shortTerms : o.terms;
+  auto &where = p.where;
+  auto &binds = p.binds;
+  where = " AND m.body IS NOT NULL";
+  auto loose = p.ranked ? shortTerms : o.terms;
   if (!loose.empty()) {
-    sql += " AND (";
+    where += " AND (";
     for (size_t i = 0; i < loose.size(); ++i) {
       if (i)
-        sql += o.any ? " OR " : " AND ";
+        where += o.any ? " OR " : " AND ";
       binds.push_back(loose[i]);
-      sql += "instr(lower(" + text + "),lower(?" +
-             std::to_string(binds.size() + 4) + "))>0";
+      where += "instr(lower(" + text + "),lower(?" +
+               std::to_string(binds.size() + 4) + "))>0";
     }
-    sql += ")";
+    where += ")";
   }
   if (o.media == "pdf")
-    sql += " AND (json_extract(m.meta,'$.mime_type')='application/pdf' OR "
-           "lower(json_extract(m.meta,'$.file_name')) LIKE '%.pdf')";
+    where += " AND (json_extract(m.meta,'$.mime_type')='application/pdf' OR "
+             "lower(json_extract(m.meta,'$.file_name')) LIKE '%.pdf')";
   else if (o.media == "link")
-    sql += " AND (m.meta LIKE '%\"type\":\"url\"%' OR m.meta LIKE "
-           "'%\"type\":\"link\"%')";
+    where += " AND (m.meta LIKE '%\"type\":\"url\"%' OR m.meta LIKE "
+             "'%\"type\":\"link\"%')";
   else if (!o.media.empty()) {
     binds.push_back(o.media);
-    sql += " AND json_extract(m.meta,'$.media')=?" +
-           std::to_string(binds.size() + 4);
+    where += " AND json_extract(m.meta,'$.media')=?" +
+             std::to_string(binds.size() + 4);
   }
   if (!o.sender.empty()) {
     binds.push_back(o.sender);
     auto n = std::to_string(binds.size() + 4);
-    sql += " AND (json_extract(m.meta,'$.sender_id')=?" + n +
-           " OR "
-           "instr(lower(coalesce(json_extract(m.meta,'$.sender'),'')),lower(?" +
-           n + "))>0)";
+    where += " AND (json_extract(m.meta,'$.sender_id')=?" + n +
+             " OR "
+             "instr(lower(coalesce(json_extract(m.meta,'$.sender'),'')),lower(?" +
+             n + "))>0)";
   }
-  bool stream = o.afterId || o.uptoId;
-  if (stream) {
+  p.stream = o.afterId || o.uptoId;
+  if (p.stream) {
     if (o.afterId > INT64_MAX || o.uptoId > INT64_MAX)
       return {};
-    sql += " AND m.id>" + std::to_string(o.afterId);
+    where += " AND m.id>" + std::to_string(o.afterId);
     if (o.uptoId)
-      sql += " AND m.id<=" + std::to_string(o.uptoId);
+      where += " AND m.id<=" + std::to_string(o.uptoId);
   }
   if (o.incomingOnly)
-    sql += " AND coalesce(json_extract(m.meta,'$.outgoing'),0)=0";
+    where += " AND coalesce(json_extract(m.meta,'$.outgoing'),0)=0";
   if (o.after)
-    sql += " AND m.sent>=?2";
+    where += " AND m.sent>=?2";
   if (o.before)
-    sql += " AND m.sent<?3";
-  sql += stream                 ? " ORDER BY m.id ASC LIMIT ?4"
-         : ranked && !o.recent ? " ORDER BY 2 LIMIT ?4"
-                               : " ORDER BY m.id DESC LIMIT ?4";
+    where += " AND m.sent<?3";
+  return p;
+}
+// The result JSON: id, text, snippet when ranked, then the stored metadata.
+const char *hitJson(bool ranked) {
+  return ranked ? "json_patch(json_object('id',cast(m.id as text),'text',"
+                  "m.body,'snippet',snippet(ft,-1,'[',']','…',64)),"
+                  "coalesce(m.meta,'{}'))"
+                : "json_patch(json_object('id',cast(m.id as text),'text',"
+                  "m.body),coalesce(m.meta,'{}'))";
+}
+} // namespace
+std::optional<std::vector<RankedHit>>
+History::rankLocked(Scope scope, const SearchOptions &o) {
+  if (!authorized(scope) || !o.limit || o.limit > 200)
+    return {};
+  purgeLocked();
+  auto p = planSearch(o);
+  if (!p)
+    return {};
+  std::string sql;
+  if (p->ranked) {
+    // Rank from the index alone, then read the dates of the top rows only.
+    // The index holds only messages with text (the triggers add a row when
+    // body is set and drop it when body is cleared), so without other
+    // filters no message row is needed to rank.
+    bool plain = p->where == " AND m.body IS NOT NULL";
+    std::string order = p->stream ? "ft.rowid ASC"
+                        : !o.recent ? "2, ft.rowid"
+                                    : "ft.rowid DESC";
+    std::string outer = p->stream ? "top.id ASC"
+                        : !o.recent ? "top.r, top.id"
+                                    : "top.id DESC";
+    sql = std::string("WITH top(id,r) AS (SELECT ft.rowid,bm25(ft,1.0,2.0) "
+                      "FROM ft") +
+          (plain ? "" : " JOIN m ON m.id=ft.rowid") + " WHERE ft MATCH ?1" +
+          (plain ? "" : p->where) + " ORDER BY " + order +
+          " LIMIT ?4) SELECT top.id,top.r,coalesce(m.sent,0) FROM top JOIN m "
+          "ON m.id=top.id ORDER BY " +
+          outer;
+  } else {
+    sql = "SELECT m.id,0.0,coalesce(m.sent,0) FROM m WHERE 1" + p->where +
+          (p->stream ? " ORDER BY m.id ASC LIMIT ?4"
+                     : " ORDER BY m.id DESC LIMIT ?4");
+  }
   Statement q(db, sql.c_str());
-  if (ranked)
-    q.text(1, match);
+  if (p->ranked)
+    q.text(1, p->match);
   if (o.after)
     q.integer(2, o.after);
   if (o.before)
     q.integer(3, o.before);
   q.integer(4, o.limit);
-  for (size_t i = 0; i < binds.size(); ++i)
-    q.text(int(i + 5), binds[i]);
-  std::vector<SearchHit> hits;
+  for (size_t i = 0; i < p->binds.size(); ++i)
+    q.text(int(i + 5), p->binds[i]);
+  std::vector<RankedHit> hits;
   int rc;
-  while ((rc = sqlite3_step(q.s)) == SQLITE_ROW) {
-    auto row = sqlite3_column_text(q.s, 0);
-    if (!row)
-      continue;
+  while ((rc = sqlite3_step(q.s)) == SQLITE_ROW)
     hits.push_back({sqlite3_column_double(q.s, 1),
                     Id(sqlite3_column_int64(q.s, 2)),
-                    std::string(reinterpret_cast<const char *>(row),
-                                sqlite3_column_bytes(q.s, 0)),
-                    Id(sqlite3_column_int64(q.s, 3))});
+                    Id(sqlite3_column_int64(q.s, 0))});
+  if (rc != SQLITE_DONE)
+    throw std::runtime_error("search history");
+  return hits;
+}
+std::vector<std::string> History::renderLocked(Scope scope,
+                                               const SearchOptions &o,
+                                               const std::vector<Id> &ids) {
+  std::vector<std::string> out(ids.size());
+  auto p = planSearch(o);
+  if (ids.empty() || !p || !authorized(scope))
+    return out;
+  std::string list;
+  for (auto id : ids) {
+    if (id > INT64_MAX)
+      return out;
+    list += (list.empty() ? "" : ",") + std::to_string(id);
+  }
+  // The snippet needs the same match as the ranking.
+  std::string sql = std::string("SELECT m.id,") + hitJson(p->ranked) +
+                    (p->ranked ? " FROM m JOIN ft ON ft.rowid=m.id WHERE ft "
+                                 "MATCH ?1 AND m.id IN (" +
+                                     list + ")"
+                               : " FROM m WHERE m.id IN (" + list + ")");
+  Statement q(db, sql.c_str());
+  if (p->ranked)
+    q.text(1, p->match);
+  int rc;
+  while ((rc = sqlite3_step(q.s)) == SQLITE_ROW) {
+    auto id = Id(sqlite3_column_int64(q.s, 0));
+    auto row = sqlite3_column_text(q.s, 1);
+    if (!row)
+      continue;
+    for (size_t i = 0; i < ids.size(); ++i)
+      if (ids[i] == id)
+        out[i].assign(reinterpret_cast<const char *>(row),
+                      sqlite3_column_bytes(q.s, 1));
   }
   if (rc != SQLITE_DONE)
     throw std::runtime_error("search history");
+  return out;
+}
+std::optional<std::vector<RankedHit>> History::rankTop(Scope scope,
+                                                       const SearchOptions &o) {
+  std::lock_guard guard(mutex);
+  return rankLocked(scope, o);
+}
+std::vector<std::string> History::render(Scope scope, const SearchOptions &o,
+                                         const std::vector<Id> &ids) {
+  std::lock_guard guard(mutex);
+  return renderLocked(scope, o, ids);
+}
+std::optional<std::vector<SearchHit>> History::search(Scope scope,
+                                                      const SearchOptions &o) {
+  std::lock_guard guard(mutex);
+  auto ranked = rankLocked(scope, o);
+  if (!ranked)
+    return {};
+  std::vector<Id> ids;
+  for (auto &h : *ranked)
+    ids.push_back(h.id);
+  auto json = renderLocked(scope, o, ids);
+  std::vector<SearchHit> hits;
+  for (size_t i = 0; i < ranked->size(); ++i)
+    if (!json[i].empty())
+      hits.push_back({(*ranked)[i].rank, (*ranked)[i].sent, std::move(json[i]),
+                      (*ranked)[i].id});
   return hits;
 }
 } // namespace tg

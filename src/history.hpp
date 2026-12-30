@@ -26,6 +26,13 @@ struct SearchOptions {
   Id afterId = 0, uptoId = 0;
   bool incomingOnly = false;
 };
+// The ranking step of a search: enough to merge across chats before any
+// result text is built.
+struct RankedHit {
+  double rank; // lower is better (BM25); 0 when not ranked
+  Id sent;
+  Id id;
+};
 struct SearchHit {
   double rank; // lower is better (BM25); 0 when not ranked
   Id sent;
@@ -33,6 +40,10 @@ struct SearchHit {
   Id id = 0;
 };
 class History {
+  std::optional<std::vector<RankedHit>> rankLocked(Scope,
+                                                   const SearchOptions &);
+  std::vector<std::string> renderLocked(Scope, const SearchOptions &,
+                                        const std::vector<Id> &);
   Encoder hot_encoder = nullptr;
   mutable std::mutex mutex;
   Rules rules;
@@ -98,6 +109,11 @@ public:
   read(Scope, std::optional<std::string_view> query = {}, unsigned limit = 50,
        std::string_view cursor = {}, Encoder encode = nullptr);
   std::optional<std::vector<SearchHit>> search(Scope, const SearchOptions &);
+  // search() in two steps, for merging many chats: rank (cheap), then build
+  // the result JSON for the chosen ids only (same order, "" if gone).
+  std::optional<std::vector<RankedHit>> rankTop(Scope, const SearchOptions &);
+  std::vector<std::string> render(Scope, const SearchOptions &,
+                                  const std::vector<Id> &ids);
   // Oldest cached message time (Unix seconds), 0 when empty.
   Id oldest();
   // Highest readable message ID, 0 when empty or not authorized.
