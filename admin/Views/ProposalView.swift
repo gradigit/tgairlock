@@ -41,13 +41,27 @@ struct AttachmentReview: View {
     let channel: OwnerChannel
     @State private var inspecting = false
 
+    /// What Telegram will send it as: a voice note or video must not look
+    /// like a document.
+    private var mediaName: String {
+        switch item.media {
+        case "photo": return "Photo"
+        case "video": return "Video"
+        case "voice": return "Voice message"
+        case "audio": return "Audio"
+        case "animation": return "Animation (GIF)"
+        case "document", nil: return "Document"
+        case let other?: return "Unrecognized type: " + other
+        }
+    }
+
     var body: some View {
         if let file = item.fileName, let size = item.byteCount,
            let digest = item.digest, let prefix = item.prefixHex {
             Divider()
             Label { ReviewTextView(text: file) } icon: { Image(systemName: "paperclip") }
                 .font(.headline)
-            Text(item.media == "photo" ? "Photo · \(size) bytes" : "Document · \(size) bytes")
+            Text("\(mediaName) · \(size) bytes")
             Text(item.media == "photo" ? "Photos may contain private metadata. Telegram may recompress them." : "Documents may contain private metadata.")
                 .foregroundStyle(.secondary)
             Text("SHA-256").foregroundStyle(.secondary)

@@ -29,10 +29,23 @@ sudo install -d -o root -g wheel -m 755 /usr/local/libexec/tgk
 sudo install -o root -g wheel -m 755 build/native/td_pilot /usr/local/libexec/tgk/td_pilot
 # Root-owned agent tools, usable by a separate agent user.
 sudo install -o root -g wheel -m 755 build/release/tgk-mcp build/release/tgk /usr/local/libexec/tgk/
+# The control panel runs from a root-owned copy (as deploy.sh installs it).
+app="build/app/current/tgk Control Panel.app"
+if [ -d "$app" ]; then
+  installed="/usr/local/libexec/tgk/tgk Control Panel.app"
+  sudo rm -rf "$installed.new"
+  sudo ditto "$app" "$installed.new"
+  sudo chown -R root:wheel "$installed.new"
+  sudo chmod -R go-w "$installed.new"
+  sudo rm -rf "$installed"
+  sudo mv "$installed.new" "$installed"
+fi
 sudo install -o root -g wheel -m 644 "$work/$label.plist" "$plist"
-# launchd opens the log as the worker user, so it must own the file.
+# launchd opens the log as the worker user, so it must own the file. It lists
+# every chat, hidden ones included, so its group is admin, not staff: a
+# separate agent user is in staff but not in admin.
 sudo touch /Library/Logs/tgk-worker.log
-sudo chown "$1":staff /Library/Logs/tgk-worker.log
+sudo chown "$1":admin /Library/Logs/tgk-worker.log
 sudo chmod 640 /Library/Logs/tgk-worker.log
 sudo launchctl bootout "system/$label" 2>/dev/null || true
 sudo launchctl bootstrap system "$plist"

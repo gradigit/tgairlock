@@ -3,7 +3,10 @@
 # Usage: script/open_review.sh SOCKET OWNER_KEY [WORKER_UID]
 set -eu
 cd "$(dirname "$0")/.."
-app="$PWD/build/app/current/tgk Control Panel.app"
+# The root-owned copy deploy.sh and install_service.sh install, which pins
+# the installed worker; else the newest build.
+app="/usr/local/libexec/tgk/tgk Control Panel.app"
+[ -d "$app" ] || app="$PWD/build/app/current/tgk Control Panel.app"
 if [ ! -d "$app" ]; then
   echo "No prebuilt app. Build it once with: ./script/build_and_run.sh --build-only" >&2
   exit 1

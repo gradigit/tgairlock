@@ -55,6 +55,13 @@ public:
     entries[token] = e;
     return token;
   }
+  std::optional<Entry> findRemote(const std::string &remote) const {
+    std::lock_guard g(m);
+    for (auto &[token, e] : entries)
+      if (e.remote == remote)
+        return e;
+    return std::nullopt;
+  }
   std::optional<Entry> find(const std::string &token) const {
     std::lock_guard g(m);
     auto it = entries.find(token);

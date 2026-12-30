@@ -303,7 +303,8 @@ string actionResult(string_view name, Json args) {
         require(r.ec == errc{} && r.ptr == when.end());
       } else {
         std::tm t{};
-        auto *end = strptime(string(when).c_str(), "%Y-%m-%dT%H:%M:%S", &t);
+        string text(when);  // strptime returns a pointer into this string
+        auto *end = strptime(text.c_str(), "%Y-%m-%dT%H:%M:%S", &t);
         require(end && (*end == 0 || string_view(end) == "Z"));
         at = Id(timegm(&t));
       }
@@ -484,6 +485,12 @@ const char *changeRoster(const string &command) {
     auto &alias = feed->scopes()[i].alias;
     if (std::none_of(next.entries.begin(), next.entries.end(),
                      [&](auto &e) { return e.alias == alias; })) {
+      // A chat the owner hid stays hidden from agents after it leaves the
+      // list: remember it so an agent cannot simply add it back.
+      if (feed->scopes()[i].rules.visibility == Mode::hidden)
+        for (auto &e : liveRoster->entries)
+          if (e.alias == alias)
+            next.rememberHidden(e.peer, e.topic);
       pilot->at(i).stop();
       require(pilot->at(i).hide());
     }
@@ -523,7 +530,7 @@ string sentResult(Json args) {
     return content("{\"sent\":[]}");
   return content("{\"sent\":" + ledger->list(alias, limit) + "}");
 }
-string requestJson(const SettingRequest &r);
+string requestJson(const SettingRequest &r, bool owner = false);
 // Owner snapshot: raw permission levels, ceiling and waiting requests.
 string ownerPermissions() {
   expireRequests();
@@ -535,7 +542,7 @@ string ownerPermissions() {
   bool first = true;
   for (auto &r : settingRequests)
     if (r.state == "waiting_for_owner") {
-      out += (first ? "" : ",") + requestJson(r);
+      out += (first ? "" : ",") + requestJson(r, true);
       first = false;
     }
   return out + "]";
@@ -552,7 +559,29 @@ string requestDigest(const SettingRequest &r) {
                 r.mode + "\n" + to_string(r.perHour) + "\n" + r.title + "\n" +
                 r.join + "\n" + members);
 }
-string requestJson(const SettingRequest &r) {
+// Group creation: every user ID the approval signs, with the name the
+// account knows, so the owner sees who would be added. Owner only: names of
+// users from chats agents cannot read are not theirs to see.
+string membersJson(const SettingRequest &r, bool owner) {
+  if (!owner || r.members.empty())
+    return "";
+  string out = ",\"members\":[";
+  auto *names = feed ? feed->known() : nullptr;
+  for (size_t i = 0; i < r.members.size(); ++i) {
+    string name;
+    if (names) {
+      std::lock_guard g(names->lock);
+      if (auto it = names->users.find(api::int53(r.members[i]));
+          it != names->users.end())
+        name = it->second;
+    }
+    out += (i ? "," : "") + string("{\"id\":") +
+           quoteText(to_string(r.members[i])) +
+           (name.empty() ? "" : ",\"name\":" + quoteText(name)) + "}";
+  }
+  return out + "]";
+}
+string requestJson(const SettingRequest &r, bool owner) {
   return "{\"request_id\":" + quoteText(to_string(r.id)) +
          ",\"digest\":" + quoteText(requestDigest(r)) +
          (r.title.empty() ? string() : ",\"title\":" + quoteText(r.title)) +
@@ -566,7 +595,7 @@ string requestJson(const SettingRequest &r) {
                          : ",\"mode\":" + quoteText(r.mode) +
                                ",\"per_hour\":" + to_string(r.perHour)) +
          ",\"applied_by_worker\":" + (r.command.empty() ? "false" : "true") +
-         "}";
+         membersJson(r, owner) + "}";
 }
 // Runs an approved join or group creation on Telegram (no lock held) and
 // returns the result JSON.
@@ -689,7 +718,9 @@ string adminResult(string_view name, Json args) {
           api::int53 id = 0;
           auto parsed = from_chars(text.data(), text.data() + text.size(), id);
           require(parsed.ec == errc{} && parsed.ptr == text.end() && id > 0 &&
-                  r.members.size() < 50);
+                  r.members.size() < 50 &&
+                  std::find(r.members.begin(), r.members.end(), id) ==
+                      r.members.end());
           r.members.push_back(id);
         }
       r.setting = "create_group";
@@ -866,6 +897,25 @@ string adminResult(string_view name, Json args) {
   if (!liveRoster)
     return reply(false, "\"reason\":\"Agent changes are turned off: the chat list is fixed in this mode.\"");
   auto level = liveRoster->level(key);
+  // A chat the owner hid (then removed) comes back only with the owner's
+  // approval, whatever the chats permission says.
+  if (setting == "add_chat" && level == roster::allowed) {
+    istringstream in(command.substr(11));
+    string a;
+    int64_t peer = 0, topic = 0;
+    in >> a >> peer >> topic;
+    // Remembered, or still listed and hidden, for this chat or an
+    // overlapping topic (the whole chat covers every topic).
+    bool hidden = liveRoster->overlapsHidden(peer, topic);
+    for (size_t i = 0; !hidden && i < feed->scopes().size(); ++i)
+      if (feed->scopes()[i].rules.visibility == Mode::hidden)
+        for (auto &e : liveRoster->entries)
+          if (e.alias == feed->scopes()[i].alias &&
+              roster::Roster::overlaps(peer, topic, e.peer, e.topic))
+            hidden = true;
+    if (hidden)
+      level = roster::ask;
+  }
   if (level == roster::off)
     return reply(false, string("\"reason\":\"") +
                             (key == historyKey
@@ -937,6 +987,22 @@ string ownerQuery(const string &line) {
     }
     return ",\"directory\":[" + rows + "]";
   }
+  // sticker FINGERPRINT: the image of a waiting sticker proposal.
+  if (line.starts_with("sticker ")) {
+    string remote;
+    {
+      shared_lock guard(delivery);
+      if (pilot)
+        remote = pilot->stickerOf(line.substr(8));
+    }
+    auto entry = remote.empty() ? nullopt : stickerCatalog.findRemote(remote);
+    if (!entry)
+      return ",\"stickerImage\":{\"error\":\"no preview\"}";
+    auto out = broker.run(make_unique<jobs::StickerImage>(*entry),
+                          chrono::seconds(10));
+    return ",\"stickerImage\":" +
+           (out ? *out : string("{\"error\":\"Telegram did not answer\"}"));
+  }
   // details N: chat info, members and photo for roster entry N (1-based).
   size_t index = 0;
   auto number = line.substr(8);
@@ -985,7 +1051,8 @@ string ownerQuery(const string &line) {
 string readerResponse(string line, owner::Verifier *verifier) {
 #ifdef TG_TEST_WRITER
   string extra;
-  if (line == "directory" || line.starts_with("details "))
+  if (line == "directory" || line.starts_with("details ") ||
+      line.starts_with("sticker "))
     extra = ownerQuery(line);
 #endif
   unique_lock guard(delivery);
@@ -1096,6 +1163,16 @@ string readerResponse(string line, owner::Verifier *verifier) {
         } else if (command == "revoke all" ||
                    (command == "revoke 1" && feed->scopes().size() == 1)) {
           pilot->revokeAll();
+          // Revoke all also takes back every agent permission, so agents
+          // cannot add chats or change settings until the owner allows it
+          // again. Chats it hid are remembered if later removed.
+          if (liveRoster) {
+            auto next = *liveRoster;
+            next.agentAdmin = false;
+            next.permissions.fill(0);
+            roster::save(stateDir, next);
+            liveRoster = std::move(next);
+          }
           accepted = true;
         } else if (command.starts_with("roster ")) {
           auto why = changeRoster(command);
@@ -1323,6 +1400,8 @@ string searchResult(uid_t principal, Json args) {
     double rank;
     Id sent;
     string json;
+    string alias;
+    bool deep = false;
   };
   vector<Row> rows;
   vector<string> searched;
@@ -1338,6 +1417,7 @@ string searchResult(uid_t principal, Json args) {
       Scope scope;
       string head;
       vector<RankedHit> hits;
+      string alias;
     };
     vector<Target> targets;
     for (auto &e : feed->scopes()) {
@@ -1354,7 +1434,8 @@ string searchResult(uid_t principal, Json args) {
            "{\"chat\":" + quoteText(e.alias) +
                (title.empty() ? string() : ",\"title\":" + quoteText(title)) +
                ",",
-           {}});
+           {},
+           e.alias});
       if (deep)
         deepTargets.emplace_back(e.rules.scope, e.chat(), e.alias,
                                  targets.back().head, e.retentionSeconds);
@@ -1421,7 +1502,7 @@ string searchResult(uid_t principal, Json args) {
       auto &text = json[picks[k].target][used[picks[k].target]++];
       if (!text.empty())
         rows.push_back({picks[k].hit.rank, picks[k].hit.sent,
-                        t.head + text.substr(1)});
+                        t.head + text.substr(1), t.alias});
     }
     // Every candidate, winner or not, counts as already found for deep.
     for (auto &pk : picks)
@@ -1456,10 +1537,29 @@ string searchResult(uid_t principal, Json args) {
         auto date = string(item["date"].get_string().value_unsafe());
         rows.push_back(
             {0.0, dayStart(date.substr(0, 10)),
-             head + json.substr(1, json.size() - 2) + ",\"deep\":true}"});
+             head + json.substr(1, json.size() - 2) + ",\"deep\":true}",
+             alias, true});
         ++deepFound;
       }
     }
+    // Deep search runs unlocked for up to 20 s a chat: a chat the owner hid
+    // or revoked meanwhile must not be delivered, cached rows included.
+    shared_lock guard(delivery);
+    if (Shutdown::stopping() || !feed || !feed->fresh(continuousMs()))
+      return R"({"isError":true,"content":[{"type":"text","text":"Unavailable"}]})";
+    set<string> still;
+    for (auto &e : feed->scopes()) {
+#ifdef TG_READ_ONLY
+      if (e.rules.scope.principal != principal)
+        continue;
+#endif
+      if (feed->visible(e))
+        still.insert(e.alias);
+    }
+    erase_if(rows, [&](const Row &r) { return !still.contains(r.alias); });
+    erase_if(searched, [&](const string &a) { return !still.contains(a); });
+    deepFound = size_t(count_if(rows.begin(), rows.end(),
+                                [](const Row &r) { return r.deep; }));
   }
   stable_sort(rows.begin(), rows.end(), [&](const Row &a, const Row &b) {
     if (ranked && a.rank != b.rank)
@@ -1629,6 +1729,7 @@ string infoResult(uid_t principal, string_view name, Json args) {
   else
     fields(args, {"chat"});
   string alias(str(args, "chat"));
+  Id retention = 0;
   auto locate = [&]() -> optional<pair<Scope, api::int53>> {
     shared_lock guard(delivery);
     if (Shutdown::stopping() || !feed || !feed->fresh(continuousMs()))
@@ -1638,17 +1739,22 @@ string infoResult(uid_t principal, string_view name, Json args) {
       if (e.rules.scope.principal != principal)
         continue;
 #endif
-      if (e.alias == alias && feed->visible(e))
+      if (e.alias == alias && feed->visible(e)) {
+        retention = e.retentionSeconds;
         return pair{e.rules.scope, e.chat()};
+      }
     }
     return nullopt;
   };
   auto target = locate();
   if (!target)
     return string(unavailable);
+  // Oldest message date agents may read here, as in history and deep search.
+  api::int53 floor =
+      retention ? api::int53(History::unixSeconds()) - api::int53(retention) : 0;
   unique_ptr<Broker::Job> job;
   if (name == "get_chat_info")
-    job = make_unique<jobs::ChatInfo>(target->first, target->second);
+    job = make_unique<jobs::ChatInfo>(target->first, target->second, floor);
   else if (name == "list_members")
     job = make_unique<jobs::Members>(target->second, feed->known());
   else if (name == "download_media") {
@@ -1658,7 +1764,7 @@ string infoResult(uid_t principal, string_view name, Json args) {
     require(r.ec == errc{} && r.ptr == text.data() + text.size() &&
             message > 0);
     job = make_unique<jobs::DownloadMedia>(target->first, target->second,
-                                           message, mediaFolder);
+                                           message, mediaFolder, floor);
   } else {
     api::int53 user = 0;
     if (!args["user_id"].error()) {
@@ -1832,6 +1938,51 @@ void replayBroker() {
           one->member_id_ = api::make_object<api::messageSenderUser>(10);
           one->status_ = api::make_object<api::chatMemberStatusCreator>();
           m->members_.push_back(std::move(one));
+          answer = std::move(m);
+          break;
+        }
+        case api::getChatMember::ID: {
+          // Only user 10 (the fixture's owner) is a member.
+          auto &m = static_cast<api::getChatMember &>(*q);
+          if (m.member_id_ &&
+              m.member_id_->get_id() == api::messageSenderUser::ID &&
+              static_cast<api::messageSenderUser &>(*m.member_id_).user_id_ ==
+                  10) {
+            auto one = api::make_object<api::chatMember>();
+            one->member_id_ = api::make_object<api::messageSenderUser>(10);
+            one->status_ = api::make_object<api::chatMemberStatusCreator>();
+            answer = std::move(one);
+          } else
+            answer = api::make_object<api::error>(400, "Member not found");
+          break;
+        }
+        case api::getChatPinnedMessage::ID:
+        case api::getMessage::ID: {
+          // Topic 1 text messages: 70 and the pinned 72 are three days old
+          // (outside a one-day history window), 71 is new. Others missing.
+          api::int53 chat, id;
+          if (q->get_id() == api::getMessage::ID) {
+            chat = static_cast<api::getMessage &>(*q).chat_id_;
+            id = static_cast<api::getMessage &>(*q).message_id_;
+          } else {
+            chat = static_cast<api::getChatPinnedMessage &>(*q).chat_id_;
+            id = 72;
+          }
+          if (id < 70 || id > 72) {
+            answer = api::make_object<api::error>(404, "Not Found");
+            break;
+          }
+          auto m = api::make_object<api::message>();
+          m->chat_id_ = chat;
+          m->id_ = id;
+          m->date_ = api::int32(History::unixSeconds()) -
+                     (id == 71 ? 0 : 3 * 86400);
+          m->can_be_saved_ = true;
+          m->topic_id_ = api::make_object<api::messageTopicForum>(1);
+          auto text = api::make_object<api::messageText>();
+          text->text_ = api::make_object<api::formattedText>();
+          text->text_->text_ = id == 72 ? "Old pin" : "Fixture text";
+          m->content_ = std::move(text);
           answer = std::move(m);
           break;
         }

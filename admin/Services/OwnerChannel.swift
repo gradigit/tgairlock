@@ -40,8 +40,8 @@ actor OwnerChannel {
                 service = value
             }
             keyPath = arguments[i+2]
-            persistent = try PersistentOwner(socketPath: arguments[i+1], keyPath: arguments[i+2],
-                                             requirement: requirement, service: service)
+            persistent = try Self.open(socketPath: arguments[i+1], keyPath: arguments[i+2],
+                                       requirement: requirement, service: service)
             let snapshot = try persistent?.request("list")
             let expected = snapshot?.pilot != nil ? "--attach-pilot" :
                 snapshot?.reader != nil ? "--attach-reader" : "--attach-simulation"
@@ -66,6 +66,30 @@ actor OwnerChannel {
         return path
     }
 
+    /// Connect with the owner key. If the worker refuses it and a key change
+    /// left a new key in KEY.next (its reply was lost, or the app quit before
+    /// swapping the files), the worker may already accept only the new key:
+    /// try it, and keep it as the owner key once the worker accepts it. A key
+    /// the worker accepts is one the current key authorized, so a planted
+    /// file gains nothing.
+    private static func open(socketPath: String, keyPath: String, requirement: String,
+                             service: uid_t) throws -> PersistentOwner {
+        do {
+            return try PersistentOwner(socketPath: socketPath, keyPath: keyPath,
+                                       requirement: requirement, service: service)
+        } catch PersistentOwner.Failure.authentication {
+            throw PersistentOwner.Failure.authentication // Touch ID cancelled: no second prompt
+        } catch {
+            let next = keyPath + ".next"
+            guard FileManager.default.fileExists(atPath: next),
+                  let owner = try? PersistentOwner(socketPath: socketPath, keyPath: next,
+                                                   requirement: requirement, service: service)
+            else { throw error }
+            guard Darwin.rename(next, keyPath) == 0 else { throw PersistentOwner.Failure.invalid }
+            return owner
+        }
+    }
+
     func request(_ command: String) throws -> Snapshot {
         if let persistent { return try persistent.request(command) }
         guard worker.isRunning else { throw CocoaError(.fileReadUnknown) }
@@ -83,7 +107,18 @@ actor OwnerChannel {
         Darwin.unlink(next)
         _ = try PersistentOwner.enroll(next)
         let (pub, proof) = try PersistentOwner.rotationProof(next)
-        let snapshot = try persistent.request("owner rotate \(pub) \(proof)")
+        let snapshot: Snapshot
+        do {
+            snapshot = try persistent.request("owner rotate \(pub) \(proof)")
+        } catch PersistentOwner.Failure.authentication {
+            // Touch ID cancelled before anything was sent: nothing changed.
+            Darwin.unlink(next)
+            throw PersistentOwner.Failure.authentication
+        } catch {
+            // The worker may have saved the change before the reply was lost.
+            // Keep the new key: the next connection tries it (see `open`).
+            throw PersistentOwner.Failure.outcomeUnknown
+        }
         guard snapshot.accepted else {
             Darwin.unlink(next)
             return snapshot

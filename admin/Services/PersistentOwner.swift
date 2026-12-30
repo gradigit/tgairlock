@@ -9,7 +9,7 @@ private extension Data {
 
 // This transport never launches a daemon or takes ownership of its state directory.
 final class PersistentOwner {
-    enum Failure: Error { case invalid, disconnected, authentication }
+    enum Failure: Error { case invalid, disconnected, authentication, outcomeUnknown }
     #if TG_OWNER_FIXTURE
     typealias Key = P256.Signing.PrivateKey
     #else
@@ -206,7 +206,8 @@ final class PersistentOwner {
     func request(_ command: String) throws -> Snapshot {
         // Read-only queries inside the signed session; changes are signed.
         if command == "list" || command == "directory" || command.hasPrefix("select ") ||
-            command.hasPrefix("preview ") || command.hasPrefix("details ") {
+            command.hasPrefix("preview ") || command.hasPrefix("details ") ||
+            command.hasPrefix("sticker ") {
             try send(command)
         } else {
             try send(signature(command) + ":" + command)

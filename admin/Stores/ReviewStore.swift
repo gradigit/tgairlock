@@ -93,6 +93,9 @@ final class ReviewStore: ObservableObject {
             } else {
                 status = response.error.map { "Not changed: " + $0 } ?? "Key not replaced"
             }
+        } catch PersistentOwner.Failure.outcomeUnknown {
+            guard epoch == generation else { return }
+            status = "Key change outcome unknown: the worker did not answer. Reconnect; the app keeps whichever key the worker accepts."
         } catch {
             guard epoch == generation else { return }
             status = "Key not replaced: authentication cancelled or unavailable"
