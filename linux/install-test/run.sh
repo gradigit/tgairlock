@@ -27,6 +27,7 @@ env=/home/owner/.config/tgk/owner.env
 grep -q "TGK_WORKER_UID=$(id -u tgk)" $env || fail "owner.env worker uid"
 grep -q -- "--client-uid $(id -u agent) --owner-uid $(id -u owner) --owner-key $(cat /tmp/pin)" /etc/systemd/system/tgk.service || fail "unit arguments"
 systemd-analyze verify /etc/systemd/system/tgk.service || fail "unit does not verify"
+[ "$(systemctl show -p Nice --value tgk)" = "-5" ] || fail "worker priority: $(systemctl show -p Nice --value tgk)"
 echo "security score: $(systemd-analyze security tgk.service --no-pager 2>/dev/null | tail -1)"
 
 # Never logged in to Telegram: the worker must start under the hardening,

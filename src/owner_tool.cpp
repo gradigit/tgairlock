@@ -18,11 +18,15 @@
 //                            do roster addas MODE ALIAS CHAT_ID TOPIC DAYS
 //     rotate NEW_KEY [--uv|--weak]  replace the owner key (proof by the
 //                            new key); --uv if enrolled with --uv
+//     sticker ID FILE        save the picture of waiting sticker action ID
+//                            to FILE: its emoji label can hide any picture
 //   tgk-owner enroll KEY [--uv | --software]   create a key, print pin
 //   tgk-owner pin KEY.pub [--uv|--weak]        print the pin of a key
 //     (an ordinary SSH key needs --weak: it removes the touch requirement)
 // Defaults: --socket and --key from TGK_SOCKET and TGK_OWNER_KEY,
 // --service-uid from TGK_WORKER_UID or the tgk user.
+// Connections and changes are logged to the system log as "tgk-owner"
+// (journalctl -t tgk-owner): verbs, outcomes and times, never content.
 //
 // Test fixture interface, built only into owner_tool_fixture (same as
 // tests/persistent.swift):
@@ -50,6 +54,9 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <syslog.h>
+#include <chrono>
+#include <fcntl.h>
 #include <unistd.h>
 #include <vector>
 extern char **environ;
@@ -61,6 +68,32 @@ struct Failure : runtime_error {
 void need(bool ok, const char *why) {
   if (!ok)
     throw Failure(why);
+}
+
+// Diagnostics in the system log, as the Control Panel's unified-log
+// entries on macOS: the command's verb, outcome and time, never content.
+// Test fixture builds log nothing.
+void note(int priority, const string &message) {
+#ifndef TG_OWNER_FIXTURE
+  static bool opened = (openlog("tgk-owner", LOG_PID, LOG_USER), true);
+  (void)opened;
+  syslog(priority, "%s", tg::reviewText(message).c_str());
+#else
+  (void)priority;
+  (void)message;
+#endif
+}
+// The verb of a command, as OwnerChannel.swift commandVerb: the first word
+// and a short non-numeric second word ("pilot submit", "roster auto").
+string commandVerb(const string &command) {
+  auto first = command.substr(0, command.find(' '));
+  if (first.size() == command.size())
+    return first;
+  auto rest = command.substr(first.size() + 1);
+  auto second = rest.substr(0, rest.find(' '));
+  bool numeric = !second.empty() &&
+                 second.find_first_not_of("0123456789") == string::npos;
+  return second.size() <= 16 && !numeric ? first + " " + second : first;
 }
 
 // --- keys and signing through ssh-keygen ------------------------------------
@@ -292,10 +325,18 @@ public:
              !setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout),
          "socket unavailable");
     // The worker is identified by its UID: only it can create this socket.
-    need(ipc::connectWorker(fd, *addr, service, {}) == ipc::Connection::ready,
-         "cannot reach the worker (check the socket and --service-uid)");
-    nonce = receive();
-    sendFrame(signature("open"));
+    if (ipc::connectWorker(fd, *addr, service, {}) != ipc::Connection::ready) {
+      note(LOG_ERR, "connect failed: cannot reach the worker");
+      throw Failure("cannot reach the worker (check the socket and --service-uid)");
+    }
+    try {
+      nonce = receive();
+      sendFrame(signature("open"));
+    } catch (const exception &e) {
+      note(LOG_ERR, string("connect failed: ") + e.what());
+      throw;
+    }
+    note(LOG_NOTICE, "connected to the worker");
     // "open" used that nonce and the worker sends the next one with its
     // first reply, so the next signed command must fetch it first.
     nonceTime = {};
@@ -338,13 +379,41 @@ public:
       close(fd);
   }
   string request(const string &command) {
+    auto verb = commandVerb(command);
+    auto start = std::chrono::steady_clock::now();
     // Read-only queries inside the signed session; changes are signed.
-    if (command == "list" || command == "directory" ||
-        command.starts_with("select ") || command.starts_with("preview ") ||
-        command.starts_with("details "))
-      return retrying(command);
-    freshNonce();
-    return exchange(signature(command) + ":" + command);
+    bool polling = command == "list" || command == "directory" ||
+                   command.starts_with("select ") ||
+                   command.starts_with("preview ") ||
+                   command.starts_with("details ") ||
+                   command.starts_with("sticker ");
+    string reply;
+    try {
+      if (polling) {
+        reply = retrying(command);
+      } else {
+        freshNonce();
+        reply = exchange(signature(command) + ":" + command);
+      }
+    } catch (const exception &e) {
+      note(LOG_ERR, "command " + verb + " failed: " + e.what());
+      throw;
+    }
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - start)
+                  .count();
+    simdjson::dom::parser parser;
+    auto doc = parser.parse(reply);
+    bool ok = false;
+    bool accepted = !doc["accepted"].get(ok) && ok;
+    string_view error;
+    if (doc["error"].get(error))
+      error = {};
+    if (!polling || !accepted || ms > 1000)
+      note(LOG_NOTICE, "command " + verb + " accepted=" +
+                           (accepted ? "true" : "false") +
+                           " ms=" + to_string(ms) + " error=" + string(error));
+    return reply;
   }
 };
 
@@ -440,7 +509,9 @@ void printItem(element i) {
   if (auto when = number(i, "scheduleAt"))
     cout << "    scheduled: unix time " << when << "\n";
   if (has(i, "sticker"))
-    cout << "    sticker: " << text(i, "sticker") << "\n";
+    cout << "    sticker: " << text(i, "sticker")
+         << " (the label can hide any picture; see it with: tgk-owner sticker "
+         << text(i, "id") << " FILE)\n";
   if (has(i, "fileName"))
     cout << "    file: " << text(i, "fileName") << ", " << number(i, "byteCount")
          << " bytes, " << text(i, "media") << ", sha256 " << text(i, "digest")
@@ -481,7 +552,15 @@ void printRequests(element snap) {
            << ")";
     if (auto t = text(r, "title"); !t.empty())
       cout << " [" << t << "]";
-    cout << "\n    reason: " << block(r, "reason", "      ") << "\n";
+    cout << "\n";
+    // create_group: every user the group would add, as the approval signs
+    // them (the Control Panel's member list).
+    simdjson::dom::array members;
+    if (text(r, "setting") == "create_group" && !r["members"].get(members))
+      for (auto m : members)
+        cout << "    member " << text(m, "id") << "  "
+             << (has(m, "name") ? text(m, "name") : "Unknown user") << "\n";
+    cout << "    reason: " << block(r, "reason", "      ") << "\n";
   }
 }
 void printStatus(const string &reply) {
@@ -709,6 +788,31 @@ void reviewRequests(Channel &ch, const string &list) {
                                                              : "refused\n");
   }
 }
+// The image of a waiting sticker action, written to a new private file
+// (the Control Panel shows it on the approval card).
+int saveSticker(Channel &ch, const string &id, const string &path) {
+  simdjson::dom::parser parser;
+  element answer;
+  need(!parser.parse(ch.request("sticker " + id))["stickerImage"].get(answer),
+       "no sticker image in the reply");
+  string_view data;
+  if (answer["data"].get(data)) {
+    cerr << "Sticker image unavailable ("
+         << (has(answer, "error") ? text(answer, "error") : "no data")
+         << "): check the sticker another way before approving.\n";
+    return 1;
+  }
+  auto bytes = base64Decode(data);
+  int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+  need(fd >= 0, "cannot create the file (it must not exist yet)");
+  bool ok = ::write(fd, bytes.data(), bytes.size()) == ssize_t(bytes.size());
+  ok = close(fd) == 0 && ok;
+  need(ok, "cannot write the file");
+  cout << "Saved " << bytes.size() << " bytes ("
+       << (has(answer, "mime") ? text(answer, "mime") : "image") << ") to "
+       << tg::reviewText(path) << "\n";
+  return 0;
+}
 int review(Channel &ch) {
   auto list = ch.request("list");
   reviewActions(ch, list);
@@ -805,8 +909,8 @@ int main(int argc, char **argv) try {
   if (w.empty()) {
     cerr << "Usage: tgk-owner [--socket S] [--key K] [--service-uid U] "
             "status|review|approve ID|reject ID|request approve|reject "
-            "ID|mode ALIAS MODE [N]|telegram-chats|do WORDS|json WORDS|rotate "
-            "NEW_KEY\n"
+            "ID|mode ALIAS MODE [N]|telegram-chats|sticker ID FILE|do "
+            "WORDS|json WORDS|rotate NEW_KEY\n"
             "       tgk-owner enroll KEY [--uv|--software]\n"
             "       tgk-owner pin KEY.pub [--uv|--weak]\n";
     return 2;
@@ -828,6 +932,13 @@ int main(int argc, char **argv) try {
   for (auto &a : w)
     if (a.starts_with("--attach-"))
       return fixture(w);
+  // render: print a worker snapshot from stdin as `status` would.
+  if (w[0] == "render" && w.size() == 1) {
+    stringstream in;
+    in << cin.rdbuf();
+    printStatus(in.str());
+    return 0;
+  }
 #endif
 
   string socketPath = getenv("TGK_SOCKET") ? getenv("TGK_SOCKET") : "";
@@ -940,6 +1051,8 @@ int main(int argc, char **argv) try {
            << "\n";
     return 0;
   }
+  if (cmd == "sticker" && w.size() == 3)
+    return saveSticker(ch, w[1], w[2]);
   if (cmd == "rotate" && (w.size() == 2 || w.size() == 3)) {
     auto [pub, proof] = rotationProof(w[1], keyOption(w.size() == 3 ? w[2] : ""));
     auto status = report(ch.request("owner rotate " + pub + " " + proof));
