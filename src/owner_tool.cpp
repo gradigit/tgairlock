@@ -18,11 +18,15 @@
 //                            do roster addas MODE ALIAS CHAT_ID TOPIC DAYS
 //     rotate NEW_KEY [--uv|--weak]  replace the owner key (proof by the
 //                            new key); --uv if enrolled with --uv
+//     sticker ID FILE        save the picture of waiting sticker action ID
+//                            to FILE: its emoji label can hide any picture
 //   tgk-owner enroll KEY [--uv | --software]   create a key, print pin
 //   tgk-owner pin KEY.pub [--uv|--weak]        print the pin of a key
 //     (an ordinary SSH key needs --weak: it removes the touch requirement)
 // Defaults: --socket and --key from TGK_SOCKET and TGK_OWNER_KEY,
 // --service-uid from TGK_WORKER_UID or the tgk user.
+// Connections and changes are logged to the system log as "tgk-owner"
+// (journalctl -t tgk-owner): verbs, outcomes and times, never content.
 //
 // Test fixture interface, built only into owner_tool_fixture (same as
 // tests/persistent.swift):
@@ -50,6 +54,9 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <syslog.h>
+#include <chrono>
+#include <fcntl.h>
 #include <unistd.h>
 #include <vector>
 extern char **environ;
@@ -61,6 +68,32 @@ struct Failure : runtime_error {
 void need(bool ok, const char *why) {
   if (!ok)
     throw Failure(why);
+}
+
+// Diagnostics in the system log, as the Control Panel's unified-log
+// entries on macOS: the command's verb, outcome and time, never content.
+// Test fixture builds log nothing.
+void note(int priority, const string &message) {
+#ifndef TG_OWNER_FIXTURE
+  static bool opened = (openlog("tgk-owner", LOG_PID, LOG_USER), true);
+  (void)opened;
+  syslog(priority, "%s", tg::reviewText(message).c_str());
+#else
+  (void)priority;
+  (void)message;
+#endif
+}
+// The verb of a command, as OwnerChannel.swift commandVerb: the first word
+// and a short non-numeric second word ("pilot submit", "roster auto").
+string commandVerb(const string &command) {
+  auto first = command.substr(0, command.find(' '));
+  if (first.size() == command.size())
+    return first;
+  auto rest = command.substr(first.size() + 1);
+  auto second = rest.substr(0, rest.find(' '));
+  bool numeric = !second.empty() &&
+                 second.find_first_not_of("0123456789") == string::npos;
+  return second.size() <= 16 && !numeric ? first + " " + second : first;
 }
 
 // --- keys and signing through ssh-keygen ------------------------------------
@@ -265,6 +298,7 @@ class Channel {
   string socketPath, key, nonce;
   uid_t service;
   std::chrono::steady_clock::time_point nonceTime;
+  bool announced = false;
   void sendFrame(string v) {
     need(!v.empty() && v.size() <= 65536, "request too large");
     need(ipc::sendFrame(fd, v, 65536), "worker disconnected");
@@ -292,10 +326,18 @@ public:
              !setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout),
          "socket unavailable");
     // The worker is identified by its UID: only it can create this socket.
-    need(ipc::connectWorker(fd, *addr, service, {}) == ipc::Connection::ready,
-         "cannot reach the worker (check the socket and --service-uid)");
-    nonce = receive();
-    sendFrame(signature("open"));
+    if (ipc::connectWorker(fd, *addr, service, {}) != ipc::Connection::ready) {
+      note(LOG_ERR, "connect failed: cannot reach the worker");
+      throw Failure("cannot reach the worker (check the socket and --service-uid)");
+    }
+    try {
+      nonce = receive();
+      sendFrame(signature("open"));
+    } catch (const exception &e) {
+      note(LOG_ERR, string("connect failed: ") + e.what());
+      throw;
+    }
+    announced = false; // logged once the worker answers (as the app does)
     // "open" used that nonce and the worker sends the next one with its
     // first reply, so the next signed command must fetch it first.
     nonceTime = {};
@@ -325,6 +367,10 @@ public:
     string_view next;
     need(!doc["nonce"].get(next), "invalid reply");
     nonce = string(next);
+    if (!announced) {
+      announced = true;
+      note(LOG_NOTICE, "connected to the worker");
+    }
     nonceTime = std::chrono::steady_clock::now();
     return reply;
   }
@@ -338,13 +384,41 @@ public:
       close(fd);
   }
   string request(const string &command) {
+    auto verb = commandVerb(command);
+    auto start = std::chrono::steady_clock::now();
     // Read-only queries inside the signed session; changes are signed.
-    if (command == "list" || command == "directory" ||
-        command.starts_with("select ") || command.starts_with("preview ") ||
-        command.starts_with("details "))
-      return retrying(command);
-    freshNonce();
-    return exchange(signature(command) + ":" + command);
+    bool polling = command == "list" || command == "directory" ||
+                   command.starts_with("select ") ||
+                   command.starts_with("preview ") ||
+                   command.starts_with("details ") ||
+                   command.starts_with("sticker ");
+    string reply;
+    try {
+      if (polling) {
+        reply = retrying(command);
+      } else {
+        freshNonce();
+        reply = exchange(signature(command) + ":" + command);
+      }
+    } catch (const exception &e) {
+      note(LOG_ERR, "command " + verb + " failed: " + e.what());
+      throw;
+    }
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - start)
+                  .count();
+    simdjson::dom::parser parser;
+    auto doc = parser.parse(reply);
+    bool ok = false;
+    bool accepted = !doc["accepted"].get(ok) && ok;
+    string_view error;
+    if (doc["error"].get(error))
+      error = {};
+    if (!polling || !accepted || ms > 1000)
+      note(LOG_NOTICE, "command " + verb + " accepted=" +
+                           (accepted ? "true" : "false") +
+                           " ms=" + to_string(ms) + " error=" + string(error));
+    return reply;
   }
 };
 
@@ -440,7 +514,9 @@ void printItem(element i) {
   if (auto when = number(i, "scheduleAt"))
     cout << "    scheduled: unix time " << when << "\n";
   if (has(i, "sticker"))
-    cout << "    sticker: " << text(i, "sticker") << "\n";
+    cout << "    sticker: " << text(i, "sticker")
+         << " (the label can hide any picture; see it with: tgk-owner sticker "
+         << text(i, "id") << " FILE)\n";
   if (has(i, "fileName"))
     cout << "    file: " << text(i, "fileName") << ", " << number(i, "byteCount")
          << " bytes, " << text(i, "media") << ", sha256 " << text(i, "digest")
@@ -462,6 +538,7 @@ void printItems(element snap) {
 }
 // The worker lists only requests waiting for the owner.
 bool waiting(element r) { return text(r, "state") == "waiting_for_owner"; }
+void printRequest(element r);
 void printRequests(element snap) {
   simdjson::dom::array requests;
   if (snap["requests"].get(requests))
@@ -473,16 +550,27 @@ void printRequests(element snap) {
     if (!any)
       cout << "Agent requests:\n";
     any = true;
-    cout << "  " << text(r, "request_id") << "  " << text(r, "setting") << " "
-         << text(r, "chat") << " = " << text(r, "value");
-    if (auto m = text(r, "mode"); !m.empty())
-      cout << " (" << m
-           << (number(r, "per_hour") ? ", " + to_string(number(r, "per_hour")) + "/h" : "")
-           << ")";
-    if (auto t = text(r, "title"); !t.empty())
-      cout << " [" << t << "]";
-    cout << "\n    reason: " << block(r, "reason", "      ") << "\n";
+    printRequest(r);
   }
+}
+void printRequest(element r) {
+  cout << "  " << text(r, "request_id") << "  " << text(r, "setting") << " "
+       << text(r, "chat") << " = " << text(r, "value");
+  if (auto m = text(r, "mode"); !m.empty())
+    cout << " (" << m
+         << (number(r, "per_hour") ? ", " + to_string(number(r, "per_hour")) + "/h" : "")
+         << ")";
+  if (auto t = text(r, "title"); !t.empty())
+    cout << " [" << t << "]";
+  cout << "\n";
+  // create_group: every user the group would add (the Control Panel's
+  // member list). Approving signs this request's digest, members included.
+  simdjson::dom::array members;
+  if (text(r, "setting") == "create_group" && !r["members"].get(members))
+    for (auto m : members)
+      cout << "    member " << text(m, "id") << "  "
+           << (has(m, "name") ? text(m, "name") : "Unknown user") << "\n";
+  cout << "    reason: " << block(r, "reason", "      ") << "\n";
 }
 void printStatus(const string &reply) {
   simdjson::dom::parser parser;
@@ -590,8 +678,11 @@ string approveCommand(element snap, element item) {
 }
 // Approve one waiting agent request as the Control Panel does: sending
 // modes are the owner's own policy change, made first; the worker applies
-// everything else on approval. The digest binds what was shown.
-string approveRequest(Channel &ch, const string &id) {
+// everything else on approval. The digest binds what was shown: `shown` is
+// the digest of the request as printed, and a request that changed since
+// (for example a new request with the same ID after a worker restart) is
+// refused rather than signed unseen.
+string approveRequest(Channel &ch, const string &id, const string &shown) {
   simdjson::dom::parser parser;
   element snap = parser.parse(ch.request("list"));
   simdjson::dom::array requests;
@@ -601,6 +692,8 @@ string approveRequest(Channel &ch, const string &id) {
       continue;
     string chat = text(r, "chat"), digest = text(r, "digest"),
            mode = text(r, "mode");
+    need(digest == shown,
+         "the request changed since it was shown; review it again");
     if (!flag(r, "applied_by_worker") && text(r, "setting") == "sending") {
       simdjson::dom::array chats;
       need(!snap["reader"].get(chats), "no chat list");
@@ -696,18 +789,46 @@ void reviewRequests(Channel &ch, const string &list) {
   if (snap["requests"].get(requests))
     return;
   printRequests(snap);
-  vector<string> requestIds;
+  vector<pair<string, string>> shown; // request ID, digest as printed
   for (auto r : requests)
     if (waiting(r))
-      requestIds.push_back(text(r, "request_id"));
-  for (auto &id : requestIds) {
+      shown.push_back({text(r, "request_id"), text(r, "digest")});
+  for (auto &[id, digest] : shown) {
     cout << "Request " << id << ": ";
     if (confirm("approve?"))
-      cout << (accepted(approveRequest(ch, id)) ? "approved\n" : "refused\n");
+      cout << (accepted(approveRequest(ch, id, digest)) ? "approved\n"
+                                                         : "refused\n");
     else if (confirm("reject it?"))
       cout << (accepted(ch.request("request reject " + id)) ? "rejected\n"
                                                              : "refused\n");
   }
+}
+// The image of a waiting sticker action, written to a new private file
+// (the Control Panel shows it on the approval card).
+int saveSticker(Channel &ch, const string &id, const string &path) {
+  simdjson::dom::parser parser;
+  element answer;
+  need(!parser.parse(ch.request("sticker " + id))["stickerImage"].get(answer),
+       "no sticker image in the reply");
+  string_view data;
+  if (answer["data"].get(data) || data.empty()) {
+    cerr << "Sticker image unavailable ("
+         << (has(answer, "error") ? text(answer, "error") : "no data")
+         << "): check the sticker another way before approving.\n";
+    return 1;
+  }
+  auto bytes = base64Decode(data);
+  int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+  need(fd >= 0, "cannot create the file (it must not exist yet)");
+  bool ok = ::write(fd, bytes.data(), bytes.size()) == ssize_t(bytes.size());
+  ok = close(fd) == 0 && ok;
+  if (!ok)
+    unlink(path.c_str()); // ours: O_EXCL created it
+  need(ok, "cannot write the file");
+  cout << "Saved " << bytes.size() << " bytes ("
+       << (has(answer, "mime") ? text(answer, "mime") : "image") << ") to "
+       << tg::reviewText(path) << "\n";
+  return 0;
 }
 int review(Channel &ch) {
   auto list = ch.request("list");
@@ -786,6 +907,15 @@ int fixture(vector<string> &w) {
                                           : "--attach-simulation";
     need(w[at] == expected, "different worker kind");
   }
+  // approve-request ID DIGEST: the terminal's request approval, with the
+  // digest of the request as the owner was shown it.
+  if (w[0].starts_with("approve-request ")) {
+    istringstream in(w[0].substr(16));
+    string id, digest;
+    in >> id >> digest;
+    cout << approveRequest(ch, id, digest) << "\n";
+    return 0;
+  }
   auto reply = ch.request(w[0]);
   if (at > 2 && w[1] == "--then") {
     if (!accepted(reply))
@@ -805,8 +935,8 @@ int main(int argc, char **argv) try {
   if (w.empty()) {
     cerr << "Usage: tgk-owner [--socket S] [--key K] [--service-uid U] "
             "status|review|approve ID|reject ID|request approve|reject "
-            "ID|mode ALIAS MODE [N]|telegram-chats|do WORDS|json WORDS|rotate "
-            "NEW_KEY\n"
+            "ID|mode ALIAS MODE [N]|telegram-chats|sticker ID FILE|do "
+            "WORDS|json WORDS|rotate NEW_KEY\n"
             "       tgk-owner enroll KEY [--uv|--software]\n"
             "       tgk-owner pin KEY.pub [--uv|--weak]\n";
     return 2;
@@ -828,6 +958,13 @@ int main(int argc, char **argv) try {
   for (auto &a : w)
     if (a.starts_with("--attach-"))
       return fixture(w);
+  // render: print a worker snapshot from stdin as `status` would.
+  if (w[0] == "render" && w.size() == 1) {
+    stringstream in;
+    in << cin.rdbuf();
+    printStatus(in.str());
+    return 0;
+  }
 #endif
 
   string socketPath = getenv("TGK_SOCKET") ? getenv("TGK_SOCKET") : "";
@@ -940,6 +1077,8 @@ int main(int argc, char **argv) try {
            << "\n";
     return 0;
   }
+  if (cmd == "sticker" && w.size() == 3)
+    return saveSticker(ch, w[1], w[2]);
   if (cmd == "rotate" && (w.size() == 2 || w.size() == 3)) {
     auto [pub, proof] = rotationProof(w[1], keyOption(w.size() == 3 ? w[2] : ""));
     auto status = report(ch.request("owner rotate " + pub + " " + proof));
@@ -949,8 +1088,20 @@ int main(int argc, char **argv) try {
               "~/.config/tgk/owner.env.\n";
     return status;
   }
-  if (cmd == "request" && w.size() == 3 && w[1] == "approve")
-    return report(approveRequest(ch, w[2]));
+  if (cmd == "request" && w.size() == 3 && w[1] == "approve") {
+    // Show the request, then approve exactly what was shown.
+    auto list = ch.request("list");
+    simdjson::dom::parser parser;
+    element snap = parser.parse(list);
+    simdjson::dom::array requests;
+    need(!snap["requests"].get(requests), "no requests");
+    for (auto r : requests)
+      if (text(r, "request_id") == w[2] && waiting(r)) {
+        printRequest(r);
+        return report(approveRequest(ch, w[2], text(r, "digest")));
+      }
+    throw Failure("no such waiting request");
+  }
   if ((cmd == "do" || cmd == "json" || cmd == "request") && w.size() >= 2) {
     auto command = cmd == "request" ? joinWords(w, 0) : joinWords(w, 1);
     auto reply = ch.request(command);

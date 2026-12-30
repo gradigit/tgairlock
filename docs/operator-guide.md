@@ -523,7 +523,7 @@ The worker writes a diagnostic event log so a problem can be traced afterwards. 
   - `stats` every minute: memory, threads, open files, CPU time, load, visible chats, connected agents and owner sessions, and counts of tool calls, errors, owner commands, Telegram errors and updates, queries, timeouts and slow steps, with the longest lock hold and lock wait.
 - **What it never contains:** message text, captions, file contents, keys, signatures or command arguments. A text appears only as its length and a fingerprint salted per run, which tells whether two events concern the same text and nothing else. Chat aliases, user IDs and Telegram message IDs are recorded. The folder is readable by admins (macOS) or root (Linux).
 - **`tdlib.log`:** TDLib's own warnings and errors (verbosity 2), rotating at 32 MiB to `tdlib.log.old`.
-- **Control panel:** the unified log, subsystem `local.tgk.review`: connections, every command it sends (verb, accepted, time, error) and failures. `log show --last 1h --predicate 'subsystem == "local.tgk.review"'`.
+- **Control panel:** the unified log, subsystem `local.tgk.review`: connections, every command it sends (verb, accepted, time, error) and failures. `log show --last 1h --predicate 'subsystem == "local.tgk.review"'`. On Linux, `tgk-owner` logs the same to the system log: `journalctl -t tgk-owner`.
 - **MCP bridge (`tgk-mcp`):** every exit and reconnect with its reason on stderr, which MCP clients keep in their server log.
 - **Send ledger:** `tgk sent` lists what agents sent, including the text or caption, and whether the owner approved it or it went out autonomously.
 

@@ -24,6 +24,9 @@ StateDirectoryMode=0710
 LogsDirectory=tgk
 LogsDirectoryMode=0750
 UMask=0077
+# Answer agents promptly on a busy machine, as the macOS service does
+# (launchd Nice -5, ProcessType Interactive).
+Nice=-5
 LimitNOFILE=8192
 LimitCORE=0
 # Hardening. TDLib needs only the network and its state folder.

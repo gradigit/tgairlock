@@ -89,6 +89,11 @@ with tempfile.TemporaryDirectory(dir="/tmp") as root:
                     assert item.get(k) == v, (k, item)
                 if op == "7":
                     assert abs(item["scheduleAt"] - (time.time() + 3600)) < 120
+                if op == "4":
+                    # The picture behind the label, unsigned as for the app.
+                    p = subprocess.run([sys.argv[1], "sticker " + item["id"], "--attach-pilot", path, key],
+                                       capture_output=True, text=True, timeout=20)
+                    assert p.returncode == 0 and "stickerImage" in json.loads(p.stdout), (p.stdout, p.stderr)
                 assert owner("offline submit " + item["id"])["accepted"]
                 assert propose(aid, **params)["structuredContent"]["state"] == "checking"
                 event(op)
