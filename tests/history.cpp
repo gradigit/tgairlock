@@ -108,6 +108,9 @@ static void savedStore() {
   {
     History h(rules, 0, 0, [] { return savedNow; }, path);
     CHECK(h.previousTop() == 1500 && h.previousBottom() == 1);
+    // Rows without text (deleted, service messages) count for the newest
+    // stored ID, which the restart gap check compares with Telegram's.
+    CHECK(h.previousNewest() == 1501);
     CHECK(h.loadedTo(0) && h.loadedTo(100));
     CHECK(h.target(support, 1) == "row" && !h.target(support, 1501));
     // A new run's sequence 1 is newer than anything stored before.
@@ -181,6 +184,30 @@ int main() {
     }
     reuse.revoke();
     CHECK(!reuse.read(support));
+  }
+  {
+    // A refresh that changes nothing (saved messages checked after a
+    // restart) keeps cursors and the cached page; an edit or a deletion
+    // still invalidates cursors, as documented.
+    History paged(rules);
+    CHECK(paged.update(support, 30, 1, "alpha one"));
+    CHECK(paged.update(support, 31, 2, "alpha two"));
+    CHECK(paged.update(support, 32, 3, "alpha three"));
+    auto first = *paged.read(support, {}, 1);
+    CHECK(first.contains("alpha three") && first.contains("cursor"));
+    auto next = first.substr(first.find("cursor") + 9, 32);
+    CHECK(paged.update(support, 31, 4, "alpha two"));   // unchanged
+    CHECK(paged.update(support, 32, 5, "alpha three")); // unchanged
+    auto second = paged.read(support, {}, 1, next);
+    CHECK(second && second->contains("alpha two"));
+    CHECK(paged.update(support, 32, 6, "alpha three edited"));
+    CHECK(paged.read(support, {}, 1)->contains("alpha three edited"));
+    CHECK(!paged.read(support, {}, 1, next)); // a change ends the cursor
+    first = *paged.read(support, {}, 1);
+    next = first.substr(first.find("cursor") + 9, 32);
+    CHECK(paged.update(support, 31, 7, {})); // deleted
+    CHECK(!paged.read(support, {}, 1, next));
+    CHECK(!paged.read(support, {}, 3)->contains("alpha two"));
   }
   History bounded(rules, 10, 3, [] { return now; });
   CHECK(bounded.update(support, 12, 1, "old BTC", 91));

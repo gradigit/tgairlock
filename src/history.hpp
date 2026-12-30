@@ -67,12 +67,15 @@ class History {
     pages.clear();
   }
   sqlite3 *db = nullptr;
-  sqlite3_stmt *upsert = nullptr, *countRows = nullptr;
+  sqlite3_stmt *upsert = nullptr, *countRows = nullptr, *current = nullptr;
   // Saved on disk when set (production): no row cap, survives restarts and
   // is deleted on revoke. Empty: in memory, as in the test modes.
   std::string file;
   Id seqBase = 0; // stored sequences continue above the previous run's
   Id top = 0, bottom = 0; // highest and lowest ID stored before this run
+  // Highest ID of any kind stored before this run, service and other
+  // unreadable messages included (they are stored without a body).
+  Id newest = 0;
   void releaseStatements();
   bool authorized(const Scope &) const;
 
@@ -85,6 +88,7 @@ public:
   // Range stored by earlier runs, for resuming the history load.
   Id previousTop() const { return top; }
   Id previousBottom() const { return bottom; }
+  Id previousNewest() const { return newest; }
   // Whether an earlier run loaded everything back to `cutoff` (Unix
   // seconds, 0 = the chat start). Widening the window clears it.
   bool loadedTo(Id cutoff);

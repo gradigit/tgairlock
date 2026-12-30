@@ -2,9 +2,12 @@
 #include <ctime>
 #include "projection.hpp"
 #include "telemetry.hpp"
+#include <algorithm>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <vector>
 namespace tg {
@@ -63,6 +66,7 @@ private:
     api::int53 message;
     Id expires;
     bool retried;
+    bool backfill = false; // an older history page, not a chat's first
   };
   Id account, serial = 0;
   Submit send;
@@ -82,6 +86,8 @@ private:
   void reset() {
     retryAt = 0;
     pending.clear();
+    waitingHistory.clear();
+    waitingBackfill.clear();
     nextRefreshExpiry = 0;
     awaitingList.clear();
     listPages = 0;
@@ -94,8 +100,57 @@ private:
       e.retryLoadAt = 0;
     }
   }
+  // At most this many history requests in flight; the rest wait, so a
+  // restart never bursts dozens of history requests at Telegram.
+  // First pages (the newest messages of a chat) always go before older
+  // pages, and older pages (backfill of a long history window) use at most
+  // one slot, so a chat that is not readable yet never waits behind them.
+  static constexpr size_t maxHistory = 2, maxBackfill = 1;
+  size_t historySent = 0;
+  std::deque<std::pair<size_t, Request>> waitingHistory, waitingBackfill;
+  static bool isBackfill(const Request &r) {
+    return r && r->get_id() == api::getChatHistory::ID &&
+           static_cast<const api::getChatHistory &>(*r).from_message_id_ != 0;
+  }
+  size_t historyInFlight(bool backfillOnly = false) const {
+    return size_t(std::count_if(pending.begin(), pending.end(), [&](auto &t) {
+      return t.second.kind == Read::history &&
+             (!backfillOnly || t.second.backfill);
+    }));
+  }
+  void dropWaiting(size_t slot) {
+    std::erase_if(waitingHistory, [slot](auto &w) { return w.first == slot; });
+    std::erase_if(waitingBackfill, [slot](auto &w) { return w.first == slot; });
+  }
+  void drainHistory() {
+    while (historyInFlight() < maxHistory) {
+      if (!waitingHistory.empty()) {
+        auto [slot, request] = std::move(waitingHistory.front());
+        waitingHistory.pop_front();
+        issue(Read::history, slot, std::move(request));
+      } else if (!waitingBackfill.empty() &&
+                 historyInFlight(true) < maxBackfill) {
+        auto [slot, request] = std::move(waitingBackfill.front());
+        waitingBackfill.pop_front();
+        issue(Read::history, slot, std::move(request));
+      } else
+        break;
+    }
+  }
   void issue(Read kind, size_t slot, Request request, api::int53 message = 0,
              Id original = 0) {
+    bool backfill = kind == Read::history && isBackfill(request);
+    if (kind == Read::history &&
+        (historyInFlight() >= maxHistory ||
+         (backfill && historyInFlight(true) >= maxBackfill) ||
+         (backfill && !waitingHistory.empty()))) {
+      dropWaiting(slot); // one waiting request per chat
+      (backfill ? waitingBackfill : waitingHistory)
+          .emplace_back(slot, std::move(request));
+      return;
+    }
+    if (kind == Read::history)
+      ++historySent;
     if (kind == Read::chat || kind == Read::history)
       entries.at(slot).loadDeadline =
           lastPoll + (kind == Read::history ? historyMs : attemptMs);
@@ -106,7 +161,7 @@ private:
     // A retry gets a fresh transport ticket but retains the original
     // sequence so it cannot outrank newer full-message evidence.
     pending.emplace(id, Ticket{kind, slot, original ? original : id, message,
-                               expires, original != 0});
+                               expires, original != 0, backfill});
     send(id, std::move(request));
   }
   void expireRefreshes(Id now) {
@@ -146,6 +201,7 @@ private:
     entry.ready = false;
     entry.retryLoadAt = 0;
     std::erase_if(pending, [i](auto &t) { return t.second.slot == i; });
+    dropWaiting(i);
     issue(Read::chat, i, api::make_object<api::getChat>(entry.chat()));
   }
   void synchronize() {
@@ -197,10 +253,25 @@ private:
       return;
     }
     if (t.kind == Read::list) {
-      if (o.get_id() == api::ok::ID && ++listPages < 20) {
+      // Stop paging once every chat waiting for the list has appeared in it
+      // (updateNewChat); each page is a request Telegram rate-limits.
+      bool allKnown;
+      {
+        std::lock_guard guard(names.lock);
+        allKnown = std::all_of(awaitingList.begin(), awaitingList.end(),
+                               [&](size_t slot) {
+                                 return slot >= entries.size() ||
+                                        names.chats.contains(
+                                            entries[slot].chat());
+                               });
+      }
+      if (o.get_id() == api::ok::ID && !allKnown && ++listPages < 20) {
         issue(Read::list, 0, api::make_object<api::loadChats>(nullptr, 100));
         return;
       }
+      telemetry::Event("chat_list")
+          .num("pages", listPages + 1)
+          .flag("all_found", allKnown);
       listLoaded = true;
       for (auto slot : std::exchange(awaitingList, {}))
         if (slot < entries.size())
@@ -234,10 +305,13 @@ private:
         std::lock_guard guard(names.lock);
         names.chats[c.id_] = c.title_;
       }
+      auto opening = std::chrono::steady_clock::now();
       try {
         e.view = std::make_unique<Projection>(
             e.rules, account, c, e.retentionSeconds, &names,
             storage ? storage(e) : std::string());
+        if (auto ms = telemetry::since(opening); ms >= 100)
+          telemetry::Event("store_open").str("chat", e.alias).num("ms", ms);
       } catch (...) {
         notes.push_back("Alias " + e.alias +
                         ": saved history could not be opened.");
@@ -250,6 +324,32 @@ private:
       if (!e.view->available()) {
         e.view.reset();
         return;
+      }
+      // An earlier run saved the whole history window: readable at once.
+      // Ask Telegram for history only when its newest message is not saved
+      // (or unknown); new messages otherwise arrive as updates, and saved
+      // ones are checked by ID before an agent receives them.
+      auto cutoff = e.retentionSeconds
+                        ? Id(History::unixSeconds()) - e.retentionSeconds
+                        : 0;
+      // Any saved history makes the chat readable at once (coverage stays
+      // partial until the window is loaded); saved messages are checked by
+      // ID before an agent receives them.
+      if (e.catchingUp) {
+        e.ready = true;
+        api::int53 newest = c.last_message_ ? c.last_message_->id_ : 0;
+        bool loaded = e.view->loadedTo(cutoff);
+        // Compare with every stored message, service ones included: the
+        // newest message is often a join or pin, stored without text.
+        if (loaded && newest > 0 && Id(newest) <= e.view->previousNewest()) {
+          e.complete = true;
+          e.catchingUp = false;
+          telemetry::Event("chat_ready").str("chat", e.alias).str("how", "saved");
+          return;
+        }
+        telemetry::Event("chat_ready")
+            .str("chat", e.alias)
+            .str("how", loaded ? "saved_gap" : "saved_partial");
       }
       issue(Read::history, t.slot,
             api::make_object<api::getChatHistory>(c.id_, 0, 0, 100, false));
@@ -405,12 +505,14 @@ public:
             std::erase_if(pending, [i](auto &t) {
               return t.second.slot == i && t.second.kind == Read::history;
             });
+            dropWaiting(i);
             issue(Read::history, i,
                   api::make_object<api::getChatHistory>(e.chat(), e.lastFrom,
                                                         0, 100, false));
           }
         }
       }
+    drainHistory();
   }
   void sweep() {
     for (auto &entry : entries)
@@ -425,6 +527,7 @@ public:
     auto &entry = entries[index];
     entry.rules.visibility = Mode::hidden;
     entry.loadDeadline = 0;
+    dropWaiting(index);
     // A hidden or removed chat's saved messages must not outlive the
     // decision, whether or not its store is open right now.
     if (entry.view)
@@ -460,6 +563,46 @@ public:
     entries.clear();
     deleted.clear();
   }
+  // Result of an ID check (getMessages) for messages saved by an earlier run,
+  // in the order asked: a returned message refreshes the saved copy (text,
+  // edits, protection); a missing one was deleted and is dropped. Loop
+  // thread, under the delivery lock. Returns {refreshed, dropped}, or
+  // nullopt when the answer does not match the question.
+  std::optional<std::pair<size_t, size_t>>
+  applyCheck(const std::string &alias, const std::vector<api::int53> &asked,
+             const api::messages &got) {
+    if (got.messages_.size() != asked.size())
+      return std::nullopt;
+    for (auto &e : entries) {
+      if (e.alias != alias || !e.view)
+        continue;
+      size_t refreshed = 0, dropped = 0;
+      for (size_t i = 0; i < asked.size(); ++i) {
+        auto &m = got.messages_[i];
+        // A different message in its place: the answer cannot be trusted.
+        if (m && (m->chat_id_ != e.chat() || m->id_ != asked[i]))
+          return std::nullopt;
+        if (m && !removed(*m)) {
+          if (e.view->ingest(*m, ++serial))
+            ++refreshed;
+        } else {
+          // Missing on Telegram, or already known deleted: drop it.
+          if (deleted.size() < 100000)
+            deleted.insert({e.chat(), asked[i]});
+          e.view->dropMissing(Id(asked[i]), ++serial);
+          ++dropped;
+          telemetry::Event("deleted")
+              .str("chat", e.alias)
+              .num("message_id", asked[i])
+              .str("found", "check");
+        }
+      }
+      return std::pair{refreshed, dropped};
+    }
+    return std::nullopt;
+  }
+  // History requests sent to Telegram since this feed started.
+  size_t historyRequests() const { return historySent; }
   const auto &scopes() const { return entries; }
   bool visible(const Entry &e) const {
     return identified && e.ready && e.view && e.view->available();
@@ -467,6 +610,7 @@ public:
   void receive(Id id, const api::Object &o) {
     if (id) {
       reply(id, o);
+      drainHistory();
       return;
     }
     if (o.get_id() == api::updateAuthorizationState::ID) {
@@ -587,6 +731,15 @@ public:
       auto &e = entries[i];
       if (!e.view)
         continue;
+      if (o.get_id() == api::updateDeleteMessages::ID) {
+        auto &del = static_cast<const api::updateDeleteMessages &>(o);
+        if (del.chat_id_ == e.chat() && del.is_permanent_)
+          for (auto id : del.message_ids_)
+            telemetry::Event("deleted")
+                .str("chat", e.alias)
+                .num("message_id", id)
+                .str("found", "live");
+      }
       e.view->apply(*update, ++serial);
       if (onIncoming && visible(e) && o.get_id() == api::updateNewMessage::ID) {
         auto &message = *static_cast<const api::updateNewMessage &>(o).message_;

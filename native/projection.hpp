@@ -7,6 +7,7 @@
 #include <mutex>
 #include <td/telegram/td_api.h>
 #include <unordered_map>
+#include <unordered_set>
 namespace tg {
 namespace api = td::td_api;
 // Display names learned from TDLib updates, owned by the feed. Only used to
@@ -26,6 +27,11 @@ class Projection {
   Scope scope;
   History history;
   const api::int53 chat;
+  // Messages Telegram supplied during this run (history pages, updates, ID
+  // checks). TDLib forwards edits and deletions only for messages it holds,
+  // and it holds nothing from before a restart; a saved message from an
+  // earlier run is checked by ID before an agent receives it.
+  std::unordered_set<Id> supplied;
   const Names *names;
   // Text plus the caption of common media. Returns nullopt for content that
   // agents cannot read (stickers, polls, calls, service messages, ...).
@@ -399,11 +405,22 @@ public:
     return "{\"id\":" + quoteText(std::to_string(m.id_)) +
            ",\"text\":" + quoteText(readable->first) + "," + extra.substr(1);
   }
+  // A saved message from before this run that Telegram has not supplied
+  // since: it may have been deleted, edited or protected meanwhile.
+  bool needsCheck(Id message) const {
+    return message <= history.previousTop() && !supplied.contains(message);
+  }
+  // Telegram no longer has it: drop it from the saved history.
+  void dropMissing(Id message, Id seq) {
+    supplied.insert(message);
+    history.update(scope, message, seq, {});
+  }
   Id oldestCached() { return history.oldest(); }
   Id latest(Scope actor) { return history.latest(actor); }
   bool saved() const { return history.saved(); }
   Id previousTop() const { return history.previousTop(); }
   Id previousBottom() const { return history.previousBottom(); }
+  Id previousNewest() const { return history.previousNewest(); }
   bool loadedTo(Id cutoff) { return history.loadedTo(cutoff); }
   void markLoaded(Id cutoff) { history.markLoaded(cutoff); }
   void markAgent(Id message) { history.markAgent(message); }
@@ -420,6 +437,10 @@ public:
   bool ingest(const api::message &m, Id seq) {
     if (m.chat_id_ != chat || m.id_ <= 0)
       return false;
+    // Only messages from before this run can need a check; newer ones are
+    // all supplied by Telegram, so the set stays as small as what was read.
+    if (Id(m.id_) <= history.previousTop())
+      supplied.insert(Id(m.id_));
     std::optional<std::string_view> text;
     std::string extra;
     if (eligible(scope, chat, m)) {

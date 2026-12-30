@@ -33,6 +33,8 @@ build/native/td_lifecycle
 build/native/td_lifecycle --interrupt
 cmake --build build/native --target td_feed_test -j 4
 build/native/td_feed_test
+cmake --build build/native --target td_startup_ab -j 4
+build/native/td_startup_ab
 cmake --build build/native --target td_reader -j 4
 cmake --preset release
 cmake --build --preset release --target tgk-mcp tgk

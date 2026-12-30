@@ -1455,6 +1455,128 @@ vector<string> splitTerms(string_view query) {
   require(terms.size() <= 12);
   return terms;
 }
+// Check on serve. TDLib forwards edits and deletions only for messages it
+// holds, and after a restart it holds none of the saved history. Before an
+// agent receives a saved message from an earlier run, Telegram is asked for
+// it by ID: deleted ones are dropped, the rest refreshed (text, edits,
+// protection). Messages Telegram supplied during this run need no check, so
+// steady-state reads cost nothing. All chats are checked in one job, in
+// parallel. `locked`: the caller holds the request (shared delivery) lock,
+// released while Telegram answers.
+struct Checked {
+  bool ok = true;     // false: Telegram could not be asked
+  size_t asked = 0;   // messages checked with Telegram
+  size_t dropped = 0; // of those, gone on Telegram
+};
+Checked checkServed(const map<string, vector<api::int53>> &served, bool locked) {
+  vector<tuple<string, api::int53, vector<api::int53>>> need;
+  Checked r;
+  {
+    optional<shared_lock<shared_mutex>> guard;
+    if (!locked)
+      guard.emplace(delivery);
+    if (!feed)
+      return {false};
+    for (auto &[alias, ids] : served)
+      for (auto &e : feed->scopes())
+        if (e.alias == alias && e.view) {
+          vector<api::int53> list;
+          for (auto id : ids)
+            if (id > 0 && e.view->needsCheck(Id(id)))
+              list.push_back(id);
+          r.asked += list.size();
+          if (!list.empty())
+            need.emplace_back(alias, e.chat(), std::move(list));
+        }
+  }
+  if (need.empty())
+    return r;
+  auto start = chrono::steady_clock::now();
+  optional<string> out;
+  {
+    optional<WithoutRequestLock> unlocked;
+    if (locked)
+      unlocked.emplace();
+    out = broker.run(
+        make_unique<jobs::CheckMessages>(
+            need,
+            [](const jobs::CheckMessages::Batch &b, const api::messages &got)
+                -> optional<size_t> {
+              auto applied = feed ? feed->applyCheck(b.alias, b.ids, got)
+                                  : nullopt;
+              if (!applied)
+                return nullopt;
+              return applied->second;
+            }),
+        chrono::seconds(20));
+  }
+  if (out)
+    if (auto k = out->find("\"dropped\":"); k != string::npos)
+      r.dropped = size_t(strtoull(out->c_str() + k + 10, nullptr, 10));
+  r.ok = out.has_value();
+  telemetry::Event("check")
+      .num("chats", need.size())
+      .num("asked", r.asked)
+      .num("dropped", r.dropped)
+      .flag("ok", r.ok)
+      .num("ms", telemetry::since(start));
+  return r;
+}
+// Message IDs in a tool reply, by chat: structuredContent[list][*].id, with
+// the chat from each item's "chat" or else `alias`. Results found by deep
+// search come straight from Telegram and need no check. Nothing parsed:
+// nullopt (the caller refuses rather than serve unchecked).
+optional<map<string, vector<api::int53>>>
+servedIds(const string &reply, const char *list, const string &alias) {
+  map<string, vector<api::int53>> out;
+  thread_local simdjson::dom::parser parser;
+  auto doc = parser.parse(reply);
+  if (doc.error())
+    return nullopt;
+  auto items = doc["structuredContent"][list].get_array();
+  if (items.error())
+    return nullopt;
+  for (auto item : items.value()) {
+    if (auto deep = item["deep"].get_bool(); !deep.error() && deep.value())
+      continue;
+    auto id = item["id"].get_string();
+    if (id.error())
+      return nullopt;
+    string chat = alias;
+    if (auto c = item["chat"].get_string(); !c.error())
+      chat = string(c.value());
+    api::int53 n = 0;
+    auto text = id.value();
+    if (from_chars(text.data(), text.data() + text.size(), n).ec != errc{})
+      return nullopt;
+    out[chat].push_back(n);
+  }
+  return out;
+}
+constexpr string_view uncheckable =
+    R"({"isError":true,"content":[{"type":"text","text":"Could not check these messages with Telegram. Try again shortly."}]})";
+// Run a read; when any saved message in it had to be checked, run it again
+// (under the lock again, so refreshed text is served and a chat hidden
+// meanwhile is not). Each round only asks about messages not checked yet,
+// so it ends; it refuses when Telegram cannot be asked. `run(true)` is a
+// re-run: it must not wait again (wait_for_messages).
+string checkedReply(const std::function<string(bool)> &run, const char *list,
+                    const string &alias, bool locked) {
+  for (int round = 0; round < 8; ++round) {
+    auto out = run(round > 0);
+    if (out.find("\"isError\":true") != string::npos)
+      return out;
+    auto served = servedIds(out, list, alias);
+    if (!served)
+      return string(uncheckable);
+    auto r = checkServed(*served, locked);
+    if (!r.ok)
+      return string(uncheckable);
+    if (!r.asked)
+      return out;
+  }
+  return string(uncheckable);
+}
 // Ranked search across this client's visible chats.
 string searchResult(uid_t principal, Json args) {
   fields(args, {"query", "match", "chats", "media", "sender", "since", "until",
@@ -1501,6 +1623,15 @@ string searchResult(uid_t principal, Json args) {
   set<string> cached; // chat head + id of every cached candidate, for deep
   vector<tuple<Scope, api::int53, string, string, Id>> deepTargets;
   bool ranked = !o.recent && !o.terms.empty();
+  // Rank the saved history; when saved messages from an earlier run would
+  // be served, check them with Telegram and rank again (under the lock, so
+  // deletions, edits and a chat hidden meanwhile all count). Deep search
+  // runs once, after.
+  for (int round = 0;; ++round) {
+  rows.clear();
+  searched.clear();
+  cached.clear();
+  deepTargets.clear();
   {
     shared_lock guard(delivery);
     if (Shutdown::stopping() || !feed || !feed->fresh(continuousMs()))
@@ -1602,6 +1733,22 @@ string searchResult(uid_t principal, Json args) {
       cached.insert(targets[pk.target].head + "\"id\":\"" +
                     to_string(pk.hit.id) + "\"");
   }
+  map<string, vector<api::int53>> served;
+  for (auto &row : rows) {
+    auto k = row.json.find("\"id\":\"");
+    if (k == string::npos)
+      return string(uncheckable);
+    served[row.alias].push_back(
+        api::int53(strtoll(row.json.c_str() + k + 6, nullptr, 10)));
+  }
+  auto check = checkServed(served, false);
+  if (!check.ok)
+    return string(uncheckable);
+  if (!check.asked)
+    break; // nothing left to check: serve this round
+  if (round >= 7)
+    return string(uncheckable);
+  }
   // Server-side search for older history, one chat at a time, outside the
   // delivery lock. Results already in the cache are skipped.
   size_t deepFound = 0;
@@ -1682,7 +1829,8 @@ string searchResult(uid_t principal, Json args) {
 // cursor maps each alias to the last Telegram message ID delivered, so it
 // stays valid across worker restarts. Without a cursor it starts at the
 // newest message and waits for the next one.
-string waitResult(uid_t principal, Json args) {
+// `immediate`: a re-run after a check; answer at once instead of waiting.
+string waitResult(uid_t principal, Json args, bool immediate = false) {
   fields(args, {"chats", "query", "match", "media", "sender", "cursor",
                 "timeout", "limit", "include_outgoing"});
   SearchOptions o;
@@ -1704,6 +1852,8 @@ string waitResult(uid_t principal, Json args) {
     require(n <= 60);
     timeout = unsigned(n);
   }
+  if (immediate)
+    timeout = 0;
   if (!args["limit"].error()) {
     auto n = args["limit"].get_uint64().value();
     require(n >= 1 && n <= 100);
@@ -1810,9 +1960,11 @@ string waitResult(uid_t principal, Json args) {
 string infoResult(uid_t principal, string_view name, Json args) {
   WithoutRequestLock unlocked;
   if (name == "search")
-    return searchResult(principal, args);
+    return searchResult(principal, args); // checks inside, before deep
   if (name == "wait_for_messages")
-    return waitResult(principal, args);
+    return checkedReply(
+        [&](bool rerun) { return waitResult(principal, args, rerun); },
+        "messages", "", false);
   constexpr string_view unavailable =
       R"({"isError":true,"content":[{"type":"text","text":"Unavailable"}]})";
   if (name == "get_photo")
@@ -1886,9 +2038,25 @@ string infoResult(uid_t principal, string_view name, Json args) {
   return content(*out);
 }
 #endif
-string readMessages([[maybe_unused]] uid_t principal, bool list,
-                    string_view target, optional<string_view> query,
-                    unsigned limit, string_view cursor) {
+string readMessagesOnce(uid_t principal, bool list, string_view target,
+                        optional<string_view> query, unsigned limit,
+                        string_view cursor);
+string readMessages(uid_t principal, bool list, string_view target,
+                    optional<string_view> query, unsigned limit,
+                    string_view cursor) {
+  if (list)
+    return readMessagesOnce(principal, list, target, query, limit, cursor);
+#if defined(TG_READ_ONLY) || defined(TG_TEST_WRITER)
+  return checkedReply(
+      [&](bool) {
+        return readMessagesOnce(principal, list, target, query, limit, cursor);
+      },
+      "messages", string(target), true);
+#endif
+}
+string readMessagesOnce([[maybe_unused]] uid_t principal, bool list,
+                        string_view target, optional<string_view> query,
+                        unsigned limit, string_view cursor) {
   string result = R"({"chats":[)";
   if (!Shutdown::stopping() && feed && feed->fresh(continuousMs()))
     for (auto &e : feed->scopes()) {
@@ -2665,6 +2833,7 @@ void accountLoop(const string &directory, bool check, bool list, uid_t allowed,
   }
   if (telemetry::enabled())
     telemetry::startStats();
+  auto loopStarted = chrono::steady_clock::now();
   telemetry::Event("account_loop")
       .num("pid", getpid())
       .num("chats", config.chats.size())
@@ -2889,6 +3058,20 @@ void accountLoop(const string &directory, bool check, bool list, uid_t allowed,
       }
     }
     telemetry::visibleChats = int64_t(after);
+    // Once per start: how long until every chat was readable, and what it
+    // cost in history requests.
+    static bool allReadable = false;
+    size_t eligible = 0;
+    if (!allReadable && feed)
+      for (auto &e : feed->scopes())
+        eligible += e.rules.visibility >= Mode::read_only;
+    if (!allReadable && feed && after > 0 && after == eligible) {
+      allReadable = true;
+      telemetry::Event("startup")
+          .num("chats", after)
+          .num("ms_to_all_readable", telemetry::since(loopStarted))
+          .num("history_requests", feed->historyRequests());
+    }
     if (before != after) {
       cout << "Visible test scopes: " << after << endl;
       telemetry::Event("visible")
