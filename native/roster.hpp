@@ -64,6 +64,35 @@ struct Roster {
   std::array<unsigned, permissionCount> permissions{};
   unsigned ceiling = 10; // highest autonomous sends/hour agents may set
   std::vector<Entry> entries;
+  // Chats (peer, topic) the owner had hidden when they left the list. An
+  // agent cannot add one back on its own, even with the chats permission
+  // Allowed: that would undo the hide or a "revoke all". Only an owner add
+  // (direct or an approved request) clears an entry.
+  std::vector<std::pair<int64_t, int64_t>> hidden;
+  static constexpr size_t hiddenLimit = 1024;
+  bool wasHidden(int64_t peer, int64_t topic) const {
+    return std::find(hidden.begin(), hidden.end(),
+                     std::pair{peer, topic}) != hidden.end();
+  }
+  // The whole chat (topic 0) overlaps each of its topics, so hiding one
+  // cannot be undone by adding the other.
+  static bool overlaps(int64_t peer, int64_t topic, int64_t otherPeer,
+                       int64_t otherTopic) {
+    return peer == otherPeer &&
+           (topic == otherTopic || topic == 0 || otherTopic == 0);
+  }
+  bool overlapsHidden(int64_t peer, int64_t topic) const {
+    return std::any_of(hidden.begin(), hidden.end(), [&](auto &h) {
+      return overlaps(peer, topic, h.first, h.second);
+    });
+  }
+  void rememberHidden(int64_t peer, int64_t topic) {
+    if (wasHidden(peer, topic))
+      return;
+    if (hidden.size() >= hiddenLimit)
+      hidden.erase(hidden.begin());
+    hidden.emplace_back(peer, topic);
+  }
   Level level(size_t key) const {
     if (agentAdmin)
       return key >= 2 ? ask : allowed;
@@ -130,6 +159,8 @@ inline std::string encode(const Roster &r) {
     s << "agentadmin 1\n";
   if (r.ceiling != 10)
     s << "ceiling " << r.ceiling << "\n";
+  for (auto &[peer, topic] : r.hidden)
+    s << "hidden " << peer << ' ' << topic << "\n";
   return s.str();
 }
 inline std::optional<Roster> decode(const std::string &text) {
@@ -169,6 +200,14 @@ inline std::optional<Roster> decode(const std::string &text) {
     if (word == "ceiling") {
       if (!(s >> r.ceiling) || r.ceiling > 60)
         return std::nullopt;
+      continue;
+    }
+    if (word == "hidden") {
+      int64_t peer = 0, topic = 0;
+      if (!(s >> peer >> topic) || !peer || topic < 0 ||
+          r.hidden.size() >= Roster::hiddenLimit || r.wasHidden(peer, topic))
+        return std::nullopt;
+      r.hidden.emplace_back(peer, topic);
       continue;
     }
     if (word == "start") {
@@ -315,6 +354,9 @@ inline const char *apply(Roster &r, const std::string &command) {
       e.fresh = true;
       e.startDirected = startDirected;
       e.autonomous = startAuto;
+      // Reaches here only as the owner's own change: agents' adds of a
+      // hidden chat go to the owner for approval (reader.cpp adminResult).
+      std::erase(next.hidden, std::pair{e.peer, e.topic});
       next.entries.push_back(e);
       ++added;
     }

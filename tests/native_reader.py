@@ -47,6 +47,9 @@ def exercise():
                 assert members["total"]==1 and members["members"][0]["user_id"]=="10"
                 assert members["members"][0]["role"]=="owner"
                 assert call(p,"get_photo",chat="approved")["result"]["structuredContent"]=={"error":"no photo"}
+                # A user's photo only for a member of the named chat.
+                assert call(p,"get_photo",chat="approved",user_id="10")["result"]["structuredContent"]=={"error":"no photo"}
+                assert call(p,"get_photo",chat="approved",user_id="11")["result"]["structuredContent"]=={"error":"user is not a member of this chat"}
                 assert call(p,"get_chat_info",chat="hidden")["result"]["isError"]
                 # Ranked search across allowed chats, with filters and deep search.
                 found=call(p,"search",query="거래소")["result"]["structuredContent"]
@@ -107,6 +110,12 @@ def exercise():
                 assert [m["id"] for m in lines]==["43"] and open(root+"/cur").read()=="approved:43\n"
                 missing=call(p,"download_media",chat="approved",message_id="99")["result"]["structuredContent"]
                 assert missing=={"error":"message not found"}
+                # Media from before the chat's one-day history window stays out of reach
+                # (the old pinned message too: "pinned" is absent above).
+                old=call(p,"download_media",chat="approved",message_id="70")["result"]["structuredContent"]
+                assert old=={"error":"message not readable"},old
+                new=call(p,"download_media",chat="approved",message_id="71")["result"]["structuredContent"]
+                assert new=={"error":"message has no downloadable media"},new
                 assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ",raw["messages"][0]["date"])
                 assert call(p,"search_messages",chat="approved",query="거래")["result"]["structuredContent"]==data
                 event("g")

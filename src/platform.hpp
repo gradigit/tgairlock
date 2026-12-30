@@ -12,6 +12,7 @@
 #include <unistd.h>
 #ifdef __APPLE__
 #include <stdlib.h>
+#include <sys/un.h>
 #else
 #include <sys/file.h>
 #include <sys/random.h>
@@ -37,6 +38,23 @@ inline bool peerUid(int fd, uid_t &uid) {
       size != sizeof cred)
     return false;
   uid = cred.uid;
+  return true;
+#endif
+}
+
+// Process ID at the other end of a connected Unix socket (when it connected).
+inline bool peerPid(int fd, pid_t &pid) {
+#ifdef __APPLE__
+  socklen_t size = sizeof pid;
+  return getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0 &&
+         size == sizeof pid;
+#else
+  ucred cred{};
+  socklen_t size = sizeof cred;
+  if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &size) != 0 ||
+      size != sizeof cred)
+    return false;
+  pid = cred.pid;
   return true;
 #endif
 }

@@ -75,6 +75,20 @@ struct Snapshot: Codable, Sendable {
     let restarting: Bool?
     let details: ChatDetails?
     let directory: [DirectoryChat]?
+    /// Answer to "sticker FINGERPRINT": the image of a waiting sticker.
+    let stickerImage: StickerImage?
+}
+
+struct StickerImage: Codable, Sendable {
+    let mime: String?
+    let data: String?
+    let error: String?
+}
+
+/// A user an approved group creation would add (the IDs are signed).
+struct RequestMember: Codable, Sendable, Identifiable {
+    let id: String
+    let name: String?
 }
 
 /// An agent's request to change a setting the owner set to "Ask me".
@@ -93,6 +107,8 @@ struct SettingRequest: Codable, Sendable, Identifiable {
     let digest: String?
     /// The chat's real title (add_chat), or a member count (create_group).
     let title: String?
+    /// create_group: every user the group would add, as signed.
+    let members: [RequestMember]?
     var id: String { request_id }
 }
 

@@ -384,6 +384,38 @@ struct ApprovalsPane: View {
     }
 }
 
+/// The actual sticker image of a proposal: the emoji label alone is set by
+/// the pack's author and can hide any picture.
+struct StickerPreview: View {
+    @ObservedObject var store: ReviewStore
+    let id: String
+    @State private var image: NSImage?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: 128, maxHeight: 128)
+            } else if failed {
+                Text("Sticker image unavailable: check it before approving.")
+                    .font(.caption).foregroundStyle(.orange)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .task(id: id) {
+            image = nil
+            failed = false
+            let answer = try? await store.channel.request("sticker " + id).stickerImage
+            if let data = answer?.data.flatMap({ Data(base64Encoded: $0) }), let picture = NSImage(data: data) {
+                image = picture
+            } else {
+                failed = true
+            }
+        }
+    }
+}
+
 struct ApprovalCard: View {
     @ObservedObject var store: ReviewStore
     let item: Proposal
@@ -456,6 +488,7 @@ struct ApprovalCard: View {
             }
             if let sticker = item.sticker {
                 Label("Sticker \(sticker)", systemImage: "face.smiling").font(.title3)
+                StickerPreview(store: store, id: item.id)
             }
             if item.edit {
                 Text("New text").font(.caption).foregroundStyle(.secondary)
@@ -1215,6 +1248,16 @@ struct SettingRequestCard: View {
             case "create_group":
                 LabeledContent("Title", value: request.value)
                 if let members = request.title { LabeledContent("Members", value: members) }
+                // Every user the group adds: the approval signs these IDs.
+                let members = request.members ?? []
+                ForEach(members.indices, id: \.self) { i in
+                    LabeledContent {
+                        Text(verbatim: members[i].id)
+                    } label: {
+                        ReviewTextView(text: members[i].name ?? "Unknown user")
+                    }
+                    .font(.callout).textSelection(.enabled)
+                }
             case "add_chat":
                 LabeledContent("Chat", value: request.title ?? "Title unknown")
                 LabeledContent("Alias", value: request.chat)

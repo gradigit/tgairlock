@@ -194,8 +194,38 @@ int main(int, char **argv) {
   CHECK(!roster::unattended(dir));
   chmod(roster::secretsPath(dir).c_str(), 0600);
   CHECK(roster::unattended(dir));
+  {
+    // Chats the owner hid stay remembered after removal, survive saving,
+    // and only an add (the owner's own change) clears one.
+    roster::Roster h;
+    h.account = 101;
+    h.app = 500;
+    h.entries.push_back({"desk", -1001, 0, 7, h.next++, true});
+    h.rememberHidden(-1002, 0);
+    h.rememberHidden(-1003, 5);
+    h.rememberHidden(-1002, 0); // once
+    CHECK(h.hidden.size() == 2 && h.wasHidden(-1003, 5) &&
+          !h.wasHidden(-1003, 0));
+    // The whole chat and its topics overlap both ways.
+    CHECK(h.overlapsHidden(-1003, 0) && h.overlapsHidden(-1002, 7) &&
+          !h.overlapsHidden(-1003, 6) && !h.overlapsHidden(-1009, 0));
+    auto saved = roster::decode(roster::encode(h));
+    CHECK(saved && saved->hidden == h.hidden);
+    CHECK(!roster::decode(roster::encode(h) + "hidden -1002 0\n")); // twice
+    CHECK(!roster::decode(roster::encode(h) + "hidden 0 0\n"));
+    CHECK(!roster::decode(roster::encode(h) + "hidden -1004 -1\n"));
+    CHECK(!roster::apply(h, "roster add ops -1002 0 3") &&
+          !h.wasHidden(-1002, 0) && h.wasHidden(-1003, 5));
+    CHECK(!roster::apply(h, "roster remove ops") && !h.wasHidden(-1002, 0));
+    for (int64_t i = 0; i < 1100; ++i)
+      h.rememberHidden(-2000 - i, 0);
+    CHECK(h.hidden.size() == roster::Roster::hiddenLimit &&
+          !h.wasHidden(-2000, 0) && h.wasHidden(-3099, 0));
+    CHECK(roster::decode(roster::encode(h)));
+  }
   std::cout << "Roster encoding, validation, commands, storage numbers, "
-               "private file storage, saved secrets and unattended starts "
+               "remembered hidden chats, private file storage, saved secrets and "
+               "unattended starts "
                "passed"
             << std::endl;
 }

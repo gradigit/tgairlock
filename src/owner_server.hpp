@@ -1,8 +1,10 @@
 #pragma once
 #include "ipc.hpp"
 #include "owner_key.hpp"
-#include <atomic>
+#include <list>
+#include <mutex>
 #include <thread>
+#include <vector>
 namespace owner::server {
 using namespace std;
 using Clock = uint64_t (*)();
@@ -11,8 +13,50 @@ inline void check(bool ok) {
   if (!ok)
     throw runtime_error("owner connection unavailable");
 }
-inline atomic<unsigned> ownerPeers{};
+// Slots. A connection that has not yet proved the owner key ("opening")
+// must never keep the owner out: anything running as the owner's user can
+// connect, so it could otherwise hold every slot by never answering.
+// - Opened connections have their own limit; openings cannot take them.
+// - Each process may hold four openings. Past the opening limit one is
+//   closed to make room: from the process holding the most, at random among
+//   equals, so a slow owner (waiting for Touch ID) is rarely the one.
+// A same-user agent starting many processes can still delay the owner; a
+// separate agent user cannot connect here at all (the UID check).
+inline constexpr unsigned openedLimit = 16, openingLimit = 16,
+                          openingsPerProcess = 4;
+struct Opening {
+  int fd;
+  pid_t pid;
+};
+inline mutex slots;
+inline list<Opening> openings;
+inline unsigned opened = 0;
+
+inline size_t openingsOf(pid_t pid) {
+  return size_t(count_if(openings.begin(), openings.end(),
+                         [&](auto &o) { return o.pid == pid; }));
+}
+// Caller holds `slots`. Shutting down (not closing) wakes the session's
+// blocked read; the session closes its own descriptor under the lock, so
+// the number can never be reused by another connection meanwhile.
+inline void evictOpening() {
+  size_t most = 0;
+  for (auto &o : openings)
+    most = max(most, openingsOf(o.pid));
+  vector<list<Opening>::iterator> busiest;
+  for (auto it = openings.begin(); it != openings.end(); ++it)
+    if (openingsOf(it->pid) == most)
+      busiest.push_back(it);
+  if (busiest.empty())
+    return;
+  uint32_t pick;
+  platform::randomBytes(&pick, sizeof pick);
+  auto it = busiest[pick % busiest.size()];
+  shutdown(it->fd, SHUT_RDWR);
+  openings.erase(it);
+}
 inline void ownerSession(int fd, string key, Clock now, Responder respond) {
+  bool counted = false; // holds an opened slot
   try {
     // An unauthenticated connection holds a slot only while the owner can
     // plausibly be answering a Touch ID prompt; then the idle limit applies.
@@ -24,6 +68,15 @@ inline void ownerSession(int fd, string key, Clock now, Responder respond) {
     check(ipc::sendFrame(fd, nonce));
     auto proof = ipc::frame(fd, owner::signatureHexLimit);
     check(proof && verifier.verify("open", *proof, now()));
+    {
+      lock_guard g(slots);
+      auto it = find_if(openings.begin(), openings.end(),
+                        [&](auto &o) { return o.fd == fd; });
+      check(it != openings.end() && opened < openedLimit); // evicted or full
+      openings.erase(it);
+      ++opened;
+      counted = true;
+    }
     check(!setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout));
     for (;;) {
       // Room for a multi-chat roster change (about 40 bytes per chat).
@@ -36,8 +89,14 @@ inline void ownerSession(int fd, string key, Clock now, Responder respond) {
     }
   } catch (...) {
   }
-  close(fd);
-  --ownerPeers;
+  {
+    lock_guard g(slots);
+    if (counted)
+      --opened;
+    else
+      erase_if(openings, [&](auto &o) { return o.fd == fd; });
+    close(fd);
+  }
 }
 // `owner` is the only UID allowed on the owner channel. It defaults to the
 // worker UID; a separate-user deployment may name the human operator.
@@ -50,16 +109,27 @@ inline void listenOwner(int fd, string key, Clock now, Responder respond,
         continue;
       _exit(1);
     }
-    if (!ipc::peerIs(peer, owner) || ownerPeers >= 16) {
+    pid_t pid = 0;
+    if (!ipc::peerIs(peer, owner) || !platform::peerPid(peer, pid)) {
       close(peer);
       continue;
     }
-    ++ownerPeers;
+    {
+      lock_guard g(slots);
+      if (openingsOf(pid) >= openingsPerProcess) {
+        close(peer);
+        continue;
+      }
+      if (openings.size() >= openingLimit)
+        evictOpening();
+      openings.push_back({peer, pid});
+    }
     try {
       thread(ownerSession, peer, key, now, respond).detach();
     } catch (...) {
+      lock_guard g(slots);
+      erase_if(openings, [&](auto &o) { return o.fd == peer; });
       close(peer);
-      --ownerPeers;
     }
   }
 }

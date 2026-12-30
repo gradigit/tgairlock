@@ -33,13 +33,15 @@ inline std::string chatType(const api::chat &c) {
 class ChatInfo : public Broker::Job {
   Scope scope;
   api::int53 chat;
+  api::int53 floor;  // oldest date (Unix seconds) agents may read; 0: none
   int pending = 0;
   std::string title, type, description, pinned, topicName;
   api::int32 members = -1, unread = 0;
   bool photo = false, failed = false;
 
 public:
-  ChatInfo(Scope s, api::int53 id) : scope(s), chat(id) {}
+  ChatInfo(Scope s, api::int53 id, api::int53 oldest = 0)
+      : scope(s), chat(id), floor(oldest) {}
   void start(const Send &send) override {
     pending = 1;
     send(0, api::make_object<api::getChat>(chat));
@@ -96,9 +98,11 @@ public:
       }
     } else if (tag == 2 && o.get_id() == api::message::ID) {
       auto &m = static_cast<const api::message &>(o);
-      // A pinned message from another topic or a protected message stays
-      // hidden, exactly as in the history projection.
-      if (Projection::eligible(scope, chat, m) && m.content_ &&
+      // A pinned message from another topic, a protected message or one
+      // older than the chat's history window stays hidden, exactly as in
+      // the history projection.
+      if (Projection::eligible(scope, chat, m) && m.date_ >= floor &&
+          m.content_ &&
           m.content_->get_id() == api::messageText::ID) {
         auto &t = static_cast<const api::messageText &>(*m.content_).text_;
         pinned = "{\"id\":" + quoteText(std::to_string(m.id_)) +
@@ -300,12 +304,34 @@ class Photo : public Broker::Job {
 public:
   Photo(api::int53 c, api::int53 u) : chat(c), user(u) {}
   void start(const Send &send) override {
+    // A user's photo only for a member of the named chat: otherwise any
+    // user the account knows, from chats agents cannot read, would do.
     if (user)
-      send(0, api::make_object<api::getUser>(user));
+      send(2, api::make_object<api::getChatMember>(
+                  chat, api::make_object<api::messageSenderUser>(user)));
     else
       send(0, api::make_object<api::getChat>(chat));
   }
   bool reply(size_t tag, const api::Object &o, const Send &send) override {
+    if (tag == 2) {
+      auto id = o.get_id() == api::chatMember::ID &&
+                        static_cast<const api::chatMember &>(o).status_
+                    ? static_cast<const api::chatMember &>(o).status_->get_id()
+                    : 0;
+      // Restricted users may have left (is_member false).
+      bool restrictedOut =
+          id == api::chatMemberStatusRestricted::ID &&
+          !static_cast<const api::chatMemberStatusRestricted &>(
+               *static_cast<const api::chatMember &>(o).status_)
+               .is_member_;
+      if (!id || id == api::chatMemberStatusLeft::ID ||
+          id == api::chatMemberStatusBanned::ID || restrictedOut) {
+        result = "{\"error\":\"user is not a member of this chat\"}";
+        return true;
+      }
+      send(0, api::make_object<api::getUser>(user));
+      return false;
+    }
     if (tag == 0) {
       const api::file *small = nullptr;
       if (o.get_id() == api::user::ID) {
@@ -353,6 +379,7 @@ struct MediaFolder {
 class DownloadMedia : public Broker::Job {
   Scope scope;
   api::int53 chat, message;
+  api::int53 floor;  // oldest date (Unix seconds) agents may read; 0: none
   MediaFolder folder;
   std::string mime, name;
   static constexpr size_t maxBytes = 50u << 20, inlineBytes = 1u << 20;
@@ -372,8 +399,9 @@ class DownloadMedia : public Broker::Job {
   }
 
 public:
-  DownloadMedia(Scope s, api::int53 c, api::int53 m, MediaFolder f)
-      : scope(s), chat(c), message(m), folder(std::move(f)) {}
+  DownloadMedia(Scope s, api::int53 c, api::int53 m, MediaFolder f,
+                api::int53 oldest)
+      : scope(s), chat(c), message(m), floor(oldest), folder(std::move(f)) {}
   void start(const Send &send) override {
     send(0, api::make_object<api::getMessage>(chat, message));
   }
@@ -382,7 +410,10 @@ public:
       if (o.get_id() != api::message::ID)
         return fail("message not found");
       auto &m = static_cast<const api::message &>(o);
-      if (m.chat_id_ != chat || !Projection::eligible(scope, chat, m))
+      // Message IDs are sequential, so without the date check an agent
+      // could fetch media from before the chat's history window.
+      if (m.chat_id_ != chat || !Projection::eligible(scope, chat, m) ||
+          m.date_ < floor)
         return fail("message not readable");
       const api::file *file = nullptr;
       auto &c = *m.content_;

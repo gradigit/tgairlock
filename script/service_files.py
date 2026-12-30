@@ -33,6 +33,10 @@ plist = {
     # Restart after a crash; a clean exit (for example "log in again") stays down.
     "KeepAlive": {"SuccessfulExit": False},
     "ThrottleInterval": 30,
+    # Keep the account loop on time when the Mac is heavily loaded: a loop
+    # stalled past 2 s resynchronizes every chat (agents see none meanwhile).
+    "ProcessType": "Interactive",
+    "Nice": -5,
     "StandardOutPath": "/Library/Logs/tgk-worker.log",
     "StandardErrorPath": "/Library/Logs/tgk-worker.log",
 }

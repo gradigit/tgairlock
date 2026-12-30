@@ -682,6 +682,16 @@ public:
                      const std::string &, const std::string &,
                      const std::string &)>
       onAgentSent;
+  // The sticker (Telegram remote file ID) of a waiting proposal, so the
+  // owner's review can show the actual image, not only its emoji.
+  std::string stickerOf(std::string_view fingerprint) {
+    for (auto &chat : chats)
+      if (chat->available())
+        for (auto &r : chat->box.reviews(chat->clock().grantSeconds))
+          if (r.fingerprint == fingerprint && chat->current(*r.action))
+            return r.action->sticker;
+    return {};
+  }
   std::string summary(size_t i) {
     auto &chat = at(i);
     // Pending approvals per chat, so the window can badge and switch to it.

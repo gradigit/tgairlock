@@ -37,6 +37,7 @@ Every MCP tool is also available from the `tgk` command line. History is kept lo
 - **macOS on Apple Silicon or Linux with systemd.** The macOS control panel needs macOS 14 or later. On Linux the owner uses a terminal tool and a FIDO2 security key ([Linux setup](docs/setup-linux.md)); the Linux build passes the same test suites but has not yet been run against a live Telegram account.
 - **Agents that run as your user can still read whatever your user can.** That includes the official Telegram app's local data if it is logged in on the same Mac, and your browser. tgk controls the path agents are given; it is not a sandbox for agent processes. For a hard boundary, run agents as a separate non-admin user ([operator guide](docs/operator-guide.md#run-agents-as-a-separate-macos-user)).
 - Agents running as your user can show Touch ID prompts, and on Linux can alter what the owner terminal displays. Never approve a prompt you did not start; on Linux, run agents as a separate user or sign on another machine.
+- Agents running as your user can also change your checkout and its `build/` folder, including `script/deploy.sh`. The next time you deploy (with `sudo`), you would install their worker, which holds your Telegram session. Run agents as a separate user if they work on your machine unattended.
 - Local history is not encrypted beyond the worker-only folder permissions and disk encryption (FileVault, LUKS).
 - Setup is heavier than most MCP servers: a second OS user, a system service and `sudo` steps.
 - One Telegram account per worker; no HTTP transport.
