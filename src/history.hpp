@@ -67,12 +67,16 @@ class History {
     pages.clear();
   }
   sqlite3 *db = nullptr;
-  sqlite3_stmt *upsert = nullptr, *countRows = nullptr;
+  sqlite3_stmt *upsert = nullptr, *countRows = nullptr, *current = nullptr;
   // Saved on disk when set (production): no row cap, survives restarts and
   // is deleted on revoke. Empty: in memory, as in the test modes.
   std::string file;
   Id seqBase = 0; // stored sequences continue above the previous run's
   Id top = 0, bottom = 0; // highest and lowest ID stored before this run
+  // Highest and lowest ID of any kind stored before this run, service and
+  // other unreadable messages included (they are stored without a body).
+  Id newest = 0, lowest = 0;
+  bool bottomKnown = false; // `bottom` is computed on first use
   void releaseStatements();
   bool authorized(const Scope &) const;
 
@@ -84,7 +88,9 @@ public:
   bool saved() const { return !file.empty(); }
   // Range stored by earlier runs, for resuming the history load.
   Id previousTop() const { return top; }
-  Id previousBottom() const { return bottom; }
+  Id previousBottom();
+  Id previousNewest() const { return newest; }
+  Id previousOldest() const { return lowest; }
   // Whether an earlier run loaded everything back to `cutoff` (Unix
   // seconds, 0 = the chat start). Widening the window clears it.
   bool loadedTo(Id cutoff);
@@ -96,9 +102,11 @@ public:
   History &operator=(const History &) = delete;
   // `meta` is a JSON object merged into the message when read (sender,
   // date, reply, forward, media). It is dropped with the body.
+  // `keepCursors`: a check of a saved message after a restart; cursors
+  // (only an ID to continue below) stay valid even when it changed.
   bool update(Scope, Id message, Id sequence,
               std::optional<std::string_view> text, Id sent = 0,
-              std::string_view meta = {});
+              std::string_view meta = {}, bool keepCursors = false);
   bool permits(Scope actor) const {
     std::lock_guard guard(mutex);
     return authorized(actor);

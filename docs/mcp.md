@@ -86,7 +86,7 @@ An example of the params object for a `tools/call` request follows.
 {"name":"search_messages","arguments":{"chat":"c1","query":"거래","limit":20}}
 ```
 
-Use `structuredContent` for machine-readable results. A cursor belongs to its original chat, query and limit. Restart pagination if an update or expiry invalidates it. The native reader marks coverage as partial. An empty result cannot establish that no matching message exists elsewhere.
+Use `structuredContent` for machine-readable results. A cursor belongs to its original chat, query and limit. Restart pagination if an update or expiry invalidates it. After a worker restart, the first read of older saved messages takes a little longer: the worker first checks them with Telegram, so deleted, edited or newly protected messages are never served. If Telegram cannot be reached for that check, the call fails with "Could not check these messages with Telegram"; try again. The native reader marks coverage as partial. An empty result cannot establish that no matching message exists elsewhere.
 
 ## Wait for new messages
 

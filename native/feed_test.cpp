@@ -1,3 +1,4 @@
+#include "agent_jobs.hpp"
 #include "broker.hpp"
 #include "directory.hpp"
 #include "dispatch.hpp"
@@ -197,7 +198,15 @@ static void unknownChat() {
     CHECK(kind == api::loadChats::ID && f.takeNotes().empty());
     f.receive(ticket, api::ok());
     CHECK(kind == api::loadChats::ID);
-    f.receive(ticket, api::error(404, "Not Found"));
+    if (exists) {
+      // The chat appears in a page of the list: paging stops there, without
+      // asking for more pages, and the chat is looked up again.
+      auto seen = api::make_object<api::chat>();
+      seen->id_ = 9;
+      f.receive(0, api::updateNewChat(std::move(seen)));
+      f.receive(ticket, api::ok());
+    } else
+      f.receive(ticket, api::error(404, "Not Found"));
     CHECK(kind == api::getChat::ID);
     if (!exists) {
       f.receive(ticket, missing);
@@ -316,6 +325,160 @@ static void directProbe() {
 // page; the next run catches up from the newest message to what is stored,
 // then resumes below the stored range until the chat start; a third run
 // needs only the catch-up page. Hiding the chat deletes its file.
+// The ID check asks in batches of 100 and fails as a whole when any batch
+// cannot be answered.
+static void checkMessagesJob() {
+  for (bool fail : {false, true}) {
+    std::vector<api::int53> ids;
+    for (api::int53 i = 1; i <= 250; ++i)
+      ids.push_back(i);
+    std::vector<std::string> applied; // alias per answered batch
+    jobs::CheckMessages job(
+        {{"a", -3, ids}, {"b", -4, {7, 8}}},
+        [&](const jobs::CheckMessages::Batch &b, const api::messages &got)
+            -> std::optional<size_t> {
+          applied.push_back(b.alias);
+          CHECK(got.messages_.size() == b.ids.size());
+          return 1;
+        });
+    std::vector<std::tuple<size_t, api::int53, size_t>> sent;
+    job.start([&](size_t tag, Broker::Request q) {
+      CHECK(q->get_id() == api::getMessages::ID);
+      auto &m = static_cast<api::getMessages &>(*q);
+      sent.emplace_back(tag, m.chat_id_, m.message_ids_.size());
+    });
+    // Every batch of every chat goes out at once: 100, 100, 50, then 2.
+    CHECK(sent.size() == 4 && std::get<2>(sent[0]) == 100 &&
+          std::get<2>(sent[2]) == 50 && std::get<1>(sent[3]) == -4 &&
+          std::get<2>(sent[3]) == 2);
+    for (size_t k = 0; k < sent.size(); ++k) {
+      bool done;
+      if (fail && k == 1)
+        done = job.reply(std::get<0>(sent[k]), api::error(420, "FLOOD_WAIT_9"),
+                         {});
+      else {
+        api::messages got;
+        for (size_t i = 0; i < std::get<2>(sent[k]); ++i)
+          got.messages_.push_back(nullptr);
+        done = job.reply(std::get<0>(sent[k]), got, {});
+      }
+      CHECK(done == (k == 3));
+    }
+    CHECK(fail ? job.result.empty() : job.result == "{\"dropped\":4}");
+  }
+  std::cout << "Message ID check: all chats at once in batches of 100, a "
+               "failed batch fails the check, passed"
+            << std::endl;
+}
+// A chat whose saved messages all lack text (service messages, captionless
+// media, protected content) is saved too: readable at once after a restart,
+// with no history request when nothing newer exists.
+static void textlessSaved() {
+  char folder[] = "/tmp/tgk-feed-XXXXXX";
+  CHECK(mkdtemp(folder));
+  char real[PATH_MAX];
+  CHECK(realpath(folder, real));
+  auto path = std::string(real) + "/0.sqlite";
+  auto service = [](api::int53 id) {
+    auto m = api::make_object<api::message>();
+    m->chat_id_ = -3;
+    m->id_ = id;
+    m->date_ = int32_t(History::unixSeconds()) - 100;
+    m->topic_id_ = api::make_object<api::messageTopicForum>(4);
+    m->content_ = api::make_object<api::messageChatJoinByLink>();
+    return m;
+  };
+  for (int run = 0; run < 2; ++run) {
+    std::vector<Feed::Entry> entries;
+    entries.push_back({"quiet", rules, {}, false, 0});
+    std::map<Id, Feed::Request> requests;
+    Feed f(1, std::move(entries),
+           [&](Id id, Feed::Request r) { requests[id] = std::move(r); });
+    f.saveHistory([&](const Feed::Entry &) { return path; });
+    auto next = [&](int kind) {
+      CHECK(requests.size() == 1 && requests.begin()->second->get_id() == kind);
+      auto n = requests.extract(requests.begin());
+      return n.key();
+    };
+    f.receive(0, api::updateAuthorizationState(
+                     api::make_object<api::authorizationStateReady>()));
+    f.receive(0, api::updateConnectionState(
+                     api::make_object<api::connectionStateReady>()));
+    api::user me;
+    me.id_ = 1;
+    f.receive(next(api::getMe::ID), me);
+    api::chat c;
+    c.id_ = -3;
+    c.type_ = api::make_object<api::chatTypeSupergroup>();
+    c.last_message_ = service(6);
+    f.receive(next(api::getChat::ID), c);
+    if (run == 0) {
+      api::messages page;
+      page.messages_.push_back(service(6));
+      page.messages_.push_back(service(5));
+      f.receive(next(api::getChatHistory::ID), page);
+      f.receive(next(api::getChatHistory::ID), api::messages());
+    } else
+      CHECK(requests.empty()); // nothing asked of Telegram
+    CHECK(f.visible(f.scopes().front()));
+  }
+  History::removeFiles(path);
+  rmdir(real);
+  std::cout << "A saved chat without text is readable at once, passed"
+            << std::endl;
+}
+// History requests are paced: never more than two in flight, the rest wait
+// and go out as answers arrive.
+static void historyPacing() {
+  std::vector<Feed::Entry> entries;
+  for (int i = 0; i < 4; ++i) {
+    auto r = rules;
+    r.scope.peer += i;
+    entries.push_back({"c" + std::to_string(i), r, {}});
+  }
+  std::map<Id, Feed::Request> requests;
+  Feed f(1, std::move(entries),
+         [&](Id id, Feed::Request q) { requests[id] = std::move(q); });
+  auto take = [&](int kind) {
+    std::vector<Id> out;
+    for (auto it = requests.begin(); it != requests.end();)
+      if (it->second->get_id() == kind) {
+        out.push_back(it->first);
+        it = requests.erase(it);
+      } else
+        ++it;
+    return out;
+  };
+  f.receive(0, api::updateAuthorizationState(
+                   api::make_object<api::authorizationStateReady>()));
+  f.receive(0, api::updateConnectionState(
+                   api::make_object<api::connectionStateReady>()));
+  api::user me;
+  me.id_ = 1;
+  f.receive(take(api::getMe::ID).at(0), me);
+  auto chats = take(api::getChat::ID);
+  CHECK(chats.size() == 4);
+  for (int i = 0; i < 4; ++i) {
+    api::chat c;
+    c.id_ = -api::int53(rules.scope.peer + i);
+    c.type_ = api::make_object<api::chatTypeSupergroup>();
+    f.receive(chats[i], c);
+  }
+  auto first = take(api::getChatHistory::ID);
+  CHECK(first.size() == 2 && requests.empty());
+  f.receive(first[0], api::messages());
+  auto next = take(api::getChatHistory::ID);
+  CHECK(next.size() == 1);
+  f.receive(first[1], api::messages());
+  f.receive(next[0], api::messages());
+  auto last = take(api::getChatHistory::ID);
+  CHECK(last.size() == 1);
+  f.receive(last[0], api::messages());
+  for (auto &e : f.scopes())
+    CHECK(f.visible(e));
+  std::cout << "History requests paced, at most two in flight, passed"
+            << std::endl;
+}
 static void savedBackfill() {
   char folder[] = "/tmp/tgk-feed-XXXXXX";
   CHECK(mkdtemp(folder));
@@ -337,7 +500,8 @@ static void savedBackfill() {
   };
   // Returns the requested history offsets of one run; `pages` answers them.
   auto run = [&](std::vector<std::vector<api::int53>> pages,
-                 bool hideAtEnd = false) {
+                 bool hideAtEnd = false, api::int53 newest = 0,
+                 std::function<void(Feed &)> after = {}) {
     std::vector<Feed::Entry> entries;
     entries.push_back({"saved", rules, {}, false, 0}); // all history
     std::map<Id, Feed::Request> requests;
@@ -360,7 +524,12 @@ static void savedBackfill() {
     api::chat c;
     c.id_ = -3;
     c.type_ = api::make_object<api::chatTypeSupergroup>();
+    if (newest)
+      c.last_message_ = message(newest, "m" + std::to_string(newest));
+    bool hadSaved = access(path.c_str(), F_OK) == 0;
     f.receive(next(api::getChat::ID).first, c);
+    // Any saved history: readable before Telegram sends a page.
+    CHECK(f.visible(f.scopes().front()) == hadSaved);
     std::vector<api::int53> offsets;
     Id now = 0;
     for (auto &ids : pages) {
@@ -404,6 +573,10 @@ static void savedBackfill() {
       f.receive(ticket, page);
     }
     CHECK(f.visible(f.scopes().front()));
+    if (pages.empty())
+      CHECK(requests.empty()); // nothing asked of Telegram
+    if (after)
+      after(f);
     auto read = *f.scopes().front().view->read(rules.scope, {}, 100);
     if (hideAtEnd)
       CHECK(f.revokeSlot(0));
@@ -420,8 +593,28 @@ static void savedBackfill() {
   auto [second, read2] = run({{32, 31, 30, 29}, {-1}, {-2}, {20, 19}, {}});
   CHECK(second == (V{0, 21, 21, 21, 19}));
   CHECK(read2.contains("m32") && read2.contains("m25") && read2.contains("m19"));
-  // Run 3: everything is loaded; only the catch-up page is requested.
-  auto [third, read3] = run({{33, 32}, {}}, true);
+  // Run 3: the whole window is saved and Telegram's newest message (32) is
+  // saved too: readable at once, no history request at all. Saved messages
+  // are then checked by ID: 20 is gone on Telegram (dropped), 19 edited.
+  auto [quiet, readQuiet] = run({}, false, 32, [&](Feed &f) {
+    auto &view = *f.scopes().front().view;
+    CHECK(view.needsCheck(19) && view.needsCheck(32) && !view.needsCheck(33));
+    api::messages got;
+    got.messages_.push_back(nullptr);
+    got.messages_.push_back(message(19, "m19 edited"));
+    auto r = f.applyCheck("saved", {20, 19}, got);
+    CHECK(r && r->first == 1 && r->second == 1);
+    CHECK(!view.needsCheck(20) && !view.needsCheck(19) && view.needsCheck(21));
+    api::messages wrong; // an answer that does not match is refused
+    CHECK(!f.applyCheck("saved", {21}, wrong));
+    api::messages other; // a different message in its place: refused
+    other.messages_.push_back(message(22, "m22"));
+    CHECK(!f.applyCheck("saved", {21}, other) && view.needsCheck(21));
+  });
+  CHECK(quiet.empty() && !readQuiet.contains("\"m20\"") &&
+        readQuiet.contains("m19 edited") && readQuiet.contains("m32"));
+  // Run 4: Telegram's newest message (33) is not saved: one catch-up page.
+  auto [third, read3] = run({{33, 32}, {}}, true, 33);
   CHECK(third == V{0} && read3.contains("m33") && read3.contains("m19"));
   // Hidden: the saved file is gone.
   CHECK(access(path.c_str(), F_OK) != 0);
@@ -431,6 +624,9 @@ static void savedBackfill() {
             << std::endl;
 }
 int main() {
+  checkMessagesJob();
+  textlessSaved();
+  historyPacing();
   savedBackfill();
   repeatedSettings();
   brokerJobs();

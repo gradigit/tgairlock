@@ -4,6 +4,7 @@
 #include "projection.hpp"
 #include "quote.hpp"
 #include <cctype>
+#include <tuple>
 #include <cstdlib>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -545,6 +546,76 @@ public:
 namespace tg::jobs {
 // Telegram's server-side search in one allowed chat, for history older than
 // the cache. Every result passes the same eligibility check as the cache.
+// Saved messages from an earlier run, checked by ID before an agent receives
+// them (getMessages, up to 100 per request; every chat's batches go out at
+// once). `apply` runs on the account loop under the delivery lock with each
+// batch and Telegram's answer, in the order asked (a missing message is
+// null), and returns how many were dropped or nullopt to fail the check.
+// Result: {"dropped":N}, or empty when Telegram could not be asked.
+class CheckMessages : public Broker::Job {
+public:
+  struct Batch {
+    std::string alias;
+    api::int53 chat;
+    std::vector<api::int53> ids;
+  };
+  using Apply = std::function<std::optional<size_t>(
+      const Batch &, const api::messages &)>;
+
+private:
+  std::vector<Batch> batches;
+  Apply apply;
+  size_t waiting = 0, dropped = 0, next = 0;
+  bool failed = false;
+  // At most this many batches in flight: a search across many chats must
+  // not burst requests at Telegram.
+  static constexpr size_t inFlight = 4;
+
+public:
+  // `ids`: chat alias -> (chat ID, message IDs).
+  CheckMessages(
+      const std::vector<std::tuple<std::string, api::int53,
+                                   std::vector<api::int53>>> &ids,
+      Apply a)
+      : apply(std::move(a)) {
+    for (auto &[alias, chat, list] : ids)
+      for (size_t i = 0; i < list.size(); i += 100)
+        batches.push_back(
+            {alias, chat,
+             {list.begin() + i, list.begin() + std::min(list.size(), i + 100)}});
+  }
+  void sendNext(const Send &send) {
+    auto i = next++;
+    send(i, api::make_object<api::getMessages>(
+                batches[i].chat, std::vector<api::int53>(batches[i].ids)));
+  }
+  void start(const Send &send) override {
+    waiting = batches.size();
+    while (next < batches.size() && next < inFlight)
+      sendNext(send);
+    if (!waiting)
+      result = "{\"dropped\":0}";
+  }
+  bool reply(size_t tag, const api::Object &o, const Send &send) override {
+    if (tag >= batches.size())
+      return false;
+    if (o.get_id() != api::messages::ID)
+      failed = true;
+    else if (auto n = apply(batches[tag], static_cast<const api::messages &>(o)))
+      dropped += *n;
+    else
+      failed = true;
+    if (--waiting) {
+      if (next < batches.size())
+        sendNext(send);
+      return false;
+    }
+    result = failed ? std::string()
+                    : "{\"dropped\":" + std::to_string(dropped) + "}";
+    return true;
+  }
+};
+
 class DeepSearch : public Broker::Job {
   Scope scope;
   api::int53 chat;

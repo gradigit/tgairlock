@@ -41,7 +41,8 @@ inline constexpr int keep = 4;
 
 // Counters the periodic "stats" event reports (and resets the max values).
 inline std::atomic<uint64_t> toolCalls{}, toolErrors{}, ownerCommands{},
-    tdlibErrors{}, updates{}, jobs{}, jobTimeouts{}, slowLoops{};
+    tdlibErrors{}, updates{}, jobs{}, jobTimeouts{}, slowLoops{},
+    historyRequests{};
 inline std::atomic<uint64_t> maxLoopMs{}, maxLockWaitMs{};
 inline std::atomic<int64_t> visibleChats{-1}, agentClients{}, ownerSessions{};
 
@@ -267,13 +268,14 @@ inline void shareTdlibLog() {
 inline void startStats() {
   std::thread([] {
     auto started = std::chrono::steady_clock::now();
-    uint64_t last[8] = {};
+    uint64_t last[9] = {};
     for (;;) {
       std::this_thread::sleep_for(std::chrono::seconds(60));
       shareTdlibLog();
       auto h = health();
-      uint64_t now[8] = {toolCalls, toolErrors, ownerCommands, tdlibErrors,
-                         updates,   jobs,       jobTimeouts,   slowLoops};
+      uint64_t now[9] = {toolCalls,  toolErrors,  ownerCommands,
+                         tdlibErrors, updates,    jobs,
+                         jobTimeouts, slowLoops,  historyRequests};
       auto delta = [&](int i) { return now[i] - last[i]; };
       Event("stats")
           .num("uptime_s", since(started) / 1000)
@@ -294,6 +296,7 @@ inline void startStats() {
           .num("jobs", delta(5))
           .num("job_timeouts", delta(6))
           .num("slow_loops", delta(7))
+          .num("history_requests", delta(8))
           .num("max_loop_ms", maxLoopMs.exchange(0))
           .num("max_lock_wait_ms", maxLockWaitMs.exchange(0));
       std::copy(std::begin(now), std::end(now), std::begin(last));

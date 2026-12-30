@@ -123,7 +123,9 @@ History::History(Rules r, Id ttl, unsigned rows, Id (*clock)(),
  PRAGMA synchronous=NORMAL;
  CREATE TABLE IF NOT EXISTS m(id INTEGER PRIMARY KEY,seq INTEGER NOT NULL,body TEXT,expires INTEGER,meta TEXT,sent INTEGER);
  CREATE INDEX IF NOT EXISTS expiry ON m(expires) WHERE expires IS NOT NULL;
+ CREATE INDEX IF NOT EXISTS byseq ON m(seq);
  CREATE TABLE IF NOT EXISTS loaded(id INTEGER PRIMARY KEY CHECK(id=1),cutoff INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS applied(id INTEGER PRIMARY KEY CHECK(id=1),lifetime INTEGER NOT NULL);
  CREATE VIRTUAL TABLE IF NOT EXISTS ft USING fts5(body,extra,tokenize='trigram');
  CREATE TRIGGER IF NOT EXISTS add_message AFTER INSERT ON m WHEN new.body IS NOT NULL BEGIN
  INSERT INTO ft(rowid,body,extra) VALUES(new.id,new.body,coalesce(json_extract(new.meta,'$.file_name'),'')||' '||coalesce(json_extract(new.meta,'$.sender'),'')); END;
@@ -143,16 +145,27 @@ History::History(Rules r, Id ttl, unsigned rows, Id (*clock)(),
     return;
   // Resume a saved store: continue sequences above the stored ones, note
   // the stored range, and re-date expiry for the current window.
+  // Each answered from the primary key (walking from one end to the first
+  // message with text) or the small seq index, instead of reading every
+  // row: a full scan of a large store, cold from disk, took 2 s under the
+  // account loop's lock and forced a resynchronization of every chat.
   {
-    Statement q(db, "SELECT coalesce(max(seq),0),coalesce(max(id),0),"
-                    "coalesce(min(id),0) FROM m WHERE body IS NOT NULL");
-    if (sqlite3_step(q.s) == SQLITE_ROW) {
-      top = Id(sqlite3_column_int64(q.s, 1));
-      bottom = Id(sqlite3_column_int64(q.s, 2));
+    auto one = [&](const char *sql) {
+      Statement q(db, sql);
+      return sqlite3_step(q.s) == SQLITE_ROW ? Id(sqlite3_column_int64(q.s, 0))
+                                             : Id(0);
+    };
+    top = one("SELECT id FROM m WHERE body IS NOT NULL ORDER BY id DESC LIMIT 1");
+    seqBase = one("SELECT coalesce(max(seq),0) FROM m");
+    newest = one("SELECT coalesce(max(id),0) FROM m");
+    lowest = one("SELECT coalesce(min(id),0) FROM m");
+    // Expiry depends only on the window: re-date only when it changed since
+    // the last open (that update reads every row).
+    if (one("SELECT coalesce((SELECT lifetime FROM applied WHERE id=1),-1)") ==
+        Id(lifetime)) {
+      nextExpiry = 0; // purge on first use
+      return;
     }
-    Statement all(db, "SELECT coalesce(max(seq),0) FROM m");
-    if (sqlite3_step(all.s) == SQLITE_ROW)
-      seqBase = Id(sqlite3_column_int64(all.s, 0));
   }
   // Touch only rows whose expiry changes (a window change), and never the
   // search index: re-indexing a large saved store on every open stalled the
@@ -168,7 +181,28 @@ History::History(Rules r, Id ttl, unsigned rows, Id (*clock)(),
     revoke();
     throw std::runtime_error("history expiry");
   }
+  Statement mark(db, "INSERT INTO applied VALUES(1,?) ON CONFLICT(id) DO "
+                     "UPDATE SET lifetime=excluded.lifetime");
+  mark.integer(1, lifetime);
+  if (sqlite3_step(mark.s) != SQLITE_DONE) {
+    revoke();
+    throw std::runtime_error("history expiry mark");
+  }
   nextExpiry = 0; // purge on first use
+}
+// Lowest readable ID stored before this run. Computed on first use: it
+// walks past rows without text (expired or deleted) from the bottom.
+Id History::previousBottom() {
+  std::lock_guard guard(mutex);
+  if (!bottomKnown && db && !file.empty()) {
+    Statement q(db, "SELECT id FROM m WHERE body IS NOT NULL AND id<=? "
+                    "ORDER BY id LIMIT 1");
+    q.integer(1, top);
+    bottom = sqlite3_step(q.s) == SQLITE_ROW ? Id(sqlite3_column_int64(q.s, 0))
+                                              : 0;
+    bottomKnown = true;
+  }
+  return bottom;
 }
 bool History::loadedTo(Id cutoff) {
   std::lock_guard guard(mutex);
@@ -193,7 +227,8 @@ void History::markLoaded(Id cutoff) {
 void History::releaseStatements() {
   sqlite3_finalize(upsert);
   sqlite3_finalize(countRows);
-  upsert = countRows = nullptr;
+  sqlite3_finalize(current);
+  upsert = countRows = current = nullptr;
 }
 History::~History() {
   releaseStatements();
@@ -276,7 +311,7 @@ void History::trimLocked() {
 }
 bool History::update(Scope scope, Id message, Id seq,
                      std::optional<std::string_view> body, Id sent,
-                     std::string_view meta) {
+                     std::string_view meta, bool keepCursors) {
   std::lock_guard guard(mutex);
   if (!authorized(scope) || message <= floorId || !seq || message > INT64_MAX ||
       seq > INT64_MAX - seqBase)
@@ -287,6 +322,31 @@ bool History::update(Scope scope, Id message, Id seq,
     body.reset();
   if (body && (body->size() > 16384 || body->find('\0') != body->npos))
     body.reset();
+  // A refresh that changes nothing (the same text, metadata and date, as
+  // when saved messages are checked after a restart) keeps cursors and the
+  // cached page; an edit or deletion invalidates them as before.
+  bool unchanged = false;
+  {
+    bool keepMeta = body && !meta.empty() && meta.size() <= 4096 &&
+                    meta.front() == '{';
+    Statement old(db, "SELECT body,meta,sent FROM m WHERE id=?", &current);
+    old.integer(1, message);
+    if (sqlite3_step(old.s) == SQLITE_ROW) {
+      auto column = [&](int i) -> std::optional<std::string_view> {
+        if (sqlite3_column_type(old.s, i) == SQLITE_NULL)
+          return std::nullopt;
+        return std::string_view(
+            reinterpret_cast<const char *>(sqlite3_column_text(old.s, i)),
+            size_t(sqlite3_column_bytes(old.s, i)));
+      };
+      auto oldSent = sqlite3_column_type(old.s, 2) == SQLITE_NULL
+                         ? Id(0)
+                         : Id(sqlite3_column_int64(old.s, 2));
+      unchanged = column(0) == body &&
+                  column(1) == (keepMeta ? std::optional(meta) : std::nullopt) &&
+                  oldSent == (body ? sent : 0);
+    }
+  }
   Statement q(db,
               "INSERT INTO m VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
               "seq=excluded.seq,body=excluded.body,expires=excluded."
@@ -307,7 +367,13 @@ bool History::update(Scope scope, Id message, Id seq,
     throw std::runtime_error("update history");
   if (!sqlite3_changes(db))
     return false;
-  invalidate();
+  if (unchanged)
+    return true;
+  if (keepCursors) {
+    hot.clear(); // the cached first page holds content
+    hot_limit = 0;
+  } else
+    invalidate();
   if (body && lifetime)
     nextExpiry = std::min(nextExpiry, sent + lifetime);
   trimLocked();
