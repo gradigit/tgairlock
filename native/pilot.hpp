@@ -734,9 +734,33 @@ public:
     if (m && m->is_outgoing_ && m->id_ > 0) {
       sentChat = m->chat_id_;
       sentId = m->id_;
-      if (m->content_ && m->content_->get_id() == api::messageText::ID) {
-        auto &t = static_cast<const api::messageText &>(*m->content_).text_;
-        sentText = t ? t->text_ : "";
+      // The text, or a media message's caption, for the ledger.
+      if (m->content_) {
+        const api::object_ptr<api::formattedText> *t = nullptr;
+        switch (m->content_->get_id()) {
+        case api::messageText::ID:
+          t = &static_cast<const api::messageText &>(*m->content_).text_;
+          break;
+        case api::messagePhoto::ID:
+          t = &static_cast<const api::messagePhoto &>(*m->content_).caption_;
+          break;
+        case api::messageVideo::ID:
+          t = &static_cast<const api::messageVideo &>(*m->content_).caption_;
+          break;
+        case api::messageDocument::ID:
+          t = &static_cast<const api::messageDocument &>(*m->content_).caption_;
+          break;
+        case api::messageAudio::ID:
+          t = &static_cast<const api::messageAudio &>(*m->content_).caption_;
+          break;
+        case api::messageAnimation::ID:
+          t = &static_cast<const api::messageAnimation &>(*m->content_).caption_;
+          break;
+        case api::messageVoiceNote::ID:
+          t = &static_cast<const api::messageVoiceNote &>(*m->content_).caption_;
+          break;
+        }
+        sentText = t && *t ? (*t)->text_ : "";
       }
     }
     bool handled = receiveInner(ticket, result);

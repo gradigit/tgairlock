@@ -7,7 +7,10 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include "telemetry.hpp"
+#include <cxxabi.h>
 #include <td/telegram/td_api.h>
+#include <typeinfo>
 namespace tg {
 namespace api = td::td_api;
 // Gated on-demand TDLib queries for agent tools (chat info, members, photos,
@@ -38,6 +41,30 @@ public:
   // MCP thread. Returns the job's JSON, or nullopt on failure or timeout.
   std::optional<std::string> run(std::unique_ptr<Job> job,
                                  std::chrono::milliseconds wait) {
+    auto start = std::chrono::steady_clock::now();
+    auto kind = name(*job);
+    auto out = runInner(std::move(job), wait);
+    ++telemetry::jobs;
+    auto ms = telemetry::since(start);
+    const char *outcome = out ? "ok" : ms >= wait.count() ? "timeout" : "failed";
+    if (!out && ms >= wait.count())
+      ++telemetry::jobTimeouts;
+    telemetry::Event("job").str("kind", kind).num("ms", ms).str("outcome",
+                                                                 outcome);
+    return out;
+  }
+  // The job's class, e.g. "DownloadMedia".
+  static std::string name(const Job &job) {
+    int status = 0;
+    auto *raw = abi::__cxa_demangle(typeid(job).name(), nullptr, nullptr,
+                                    &status);
+    std::string full = raw && !status ? raw : typeid(job).name();
+    free(raw);
+    auto colon = full.rfind("::");
+    return colon == std::string::npos ? full : full.substr(colon + 2);
+  }
+  std::optional<std::string> runInner(std::unique_ptr<Job> job,
+                                      std::chrono::milliseconds wait) {
     std::unique_lock lock(m);
     if (queued.size() + active.size() >= 16)
       return std::nullopt;

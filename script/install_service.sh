@@ -47,6 +47,10 @@ sudo install -o root -g wheel -m 644 "$work/$label.plist" "$plist"
 sudo touch /Library/Logs/tgk-worker.log
 sudo chown "$1":admin /Library/Logs/tgk-worker.log
 sudo chmod 640 /Library/Logs/tgk-worker.log
+# Diagnostic events and TDLib's warnings, in a folder the worker owns.
+sudo mkdir -p /Library/Logs/tgk
+sudo chown "$1":admin /Library/Logs/tgk
+sudo chmod 750 /Library/Logs/tgk
 sudo launchctl bootout "system/$label" 2>/dev/null || true
 sudo launchctl bootstrap system "$plist"
 echo "Service $label installed. Log: /Library/Logs/tgk-worker.log"

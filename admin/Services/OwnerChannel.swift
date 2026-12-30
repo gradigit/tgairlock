@@ -1,5 +1,21 @@
 import Foundation
 import Darwin
+import os
+
+/// Control Panel diagnostics in the unified log (subsystem local.tgk.review):
+/// `log show --last 1h --predicate 'subsystem == "local.tgk.review"'`.
+/// Verbs and outcomes only, never message text, keys or signatures.
+let ownerLog = Logger(subsystem: "local.tgk.review", category: "owner")
+
+/// First word or two of an owner command, without its arguments.
+func commandVerb(_ command: String) -> String {
+    let words = command.split(separator: " ", maxSplits: 2).map(String.init)
+    guard let first = words.first else { return "" }
+    if words.count > 1, words[1].count <= 16, !words[1].allSatisfy(\.isNumber) {
+        return first + " " + words[1]
+    }
+    return first
+}
 
 actor OwnerChannel {
     private var persistent: PersistentOwner?
@@ -75,22 +91,44 @@ actor OwnerChannel {
     private static func open(socketPath: String, keyPath: String, requirement: String,
                              service: uid_t) throws -> PersistentOwner {
         do {
-            return try PersistentOwner(socketPath: socketPath, keyPath: keyPath,
-                                       requirement: requirement, service: service)
+            let owner = try PersistentOwner(socketPath: socketPath, keyPath: keyPath,
+                                            requirement: requirement, service: service)
+            ownerLog.notice("connected to the worker")
+            return owner
         } catch PersistentOwner.Failure.authentication {
+            ownerLog.notice("connect: Touch ID cancelled or unavailable")
             throw PersistentOwner.Failure.authentication // Touch ID cancelled: no second prompt
         } catch {
+            ownerLog.error("connect failed: \(String(describing: error), privacy: .public)")
             let next = keyPath + ".next"
             guard FileManager.default.fileExists(atPath: next),
                   let owner = try? PersistentOwner(socketPath: socketPath, keyPath: next,
                                                    requirement: requirement, service: service)
             else { throw error }
             guard Darwin.rename(next, keyPath) == 0 else { throw PersistentOwner.Failure.invalid }
+            ownerLog.notice("connected with the pending new key; it is now the owner key")
             return owner
         }
     }
 
     func request(_ command: String) throws -> Snapshot {
+        let verb = commandVerb(command)
+        let polling = ["list", "select", "preview", "details", "sticker", "directory"].contains(verb)
+        let start = ContinuousClock.now
+        do {
+            let snapshot = try requestInner(command)
+            let ms = Int((ContinuousClock.now - start) / .milliseconds(1))
+            if !polling || !snapshot.accepted || ms > 1000 {
+                ownerLog.notice("command \(verb, privacy: .public) accepted=\(snapshot.accepted, privacy: .public) ms=\(ms, privacy: .public) error=\(snapshot.error ?? "", privacy: .public)")
+            }
+            return snapshot
+        } catch {
+            ownerLog.error("command \(verb, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+            throw error
+        }
+    }
+
+    private func requestInner(_ command: String) throws -> Snapshot {
         if let persistent { return try persistent.request(command) }
         guard worker.isRunning else { throw CocoaError(.fileReadUnknown) }
         try input.fileHandleForWriting.write(contentsOf: Data((command + "\n").utf8))
@@ -115,6 +153,7 @@ actor OwnerChannel {
             Darwin.unlink(next)
             throw PersistentOwner.Failure.authentication
         } catch {
+            ownerLog.error("key change: no answer from the worker, outcome unknown")
             // The worker may have saved the change before the reply was lost.
             // Keep the new key: the next connection tries it (see `open`).
             throw PersistentOwner.Failure.outcomeUnknown

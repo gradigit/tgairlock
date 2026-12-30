@@ -131,6 +131,7 @@ and ./script/deploy.sh
 ## Troubleshooting
 
 - **Worker log:** `tail -50 /Library/Logs/tgk-worker.log`.
+- **Diagnostic events:** `/Library/Logs/tgk/events.jsonl`, one JSON object per line with a UTC time: every agent tool call (tool, chat, duration, outcome), owner command, proposal and send, Telegram error, connection change, slow step and a health line every minute. No message text. For example, the last errors: `grep -E '"outcome":"(tool_error|error|rpc_error)"|tdlib_error' /Library/Logs/tgk/events.jsonl | tail`. TDLib's own warnings are in `/Library/Logs/tgk/tdlib.log`, the control panel's in `log show --last 1h --predicate 'subsystem == "local.tgk.review"'`, and the MCP bridge's in your MCP client's log for the server. See [Diagnostics](operator-guide.md#diagnostics).
 - **Is it running?** `launchctl print system/local.tgk.worker | grep -m1 'state ='`.
 - **Agents see no chats:** check with the `tgk ... chats` command above. Right after a start, chats appear one by one while history loads.
 - **"Telegram needs an interactive login"** in the log: the session was logged out (for example terminated from another device). Run `./script/stop.sh`, then the step 4 command again: it keeps your chats and saved secrets and asks only for your phone, the login code and your password. Press Control-C when it is ready, then `./script/stop.sh start`.

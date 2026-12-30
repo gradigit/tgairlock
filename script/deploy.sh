@@ -36,6 +36,11 @@ log=/Library/Logs/tgk-worker.log
 # separate agent user; it lists every chat, hidden ones included.
 sudo chgrp admin "$log"
 sudo chmod 640 "$log"
+# Diagnostic events and TDLib's warnings: a folder the worker owns, so it
+# can rotate them; readable by admins. The worker opens it at start.
+sudo mkdir -p /Library/Logs/tgk
+sudo chown "$TGK_WORKER_UID":admin /Library/Logs/tgk
+sudo chmod 750 /Library/Logs/tgk
 before=$(wc -c < "$log" | tr -d ' ')
 sudo launchctl kickstart -k system/local.tgk.worker
 

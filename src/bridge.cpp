@@ -1,7 +1,22 @@
 #include "worker_peer.hpp"
 #include <csignal>
+#include <ctime>
 #include <iostream>
 #include <thread>
+// MCP clients keep a server's stderr in their own logs (Claude Code: its
+// MCP log for "tgk"), so every exit and reconnect says why, with the time.
+static void note(const char *what) {
+  char when[32];
+  auto t = time(nullptr);
+  std::tm tm{};
+  gmtime_r(&t, &tm);
+  strftime(when, sizeof when, "%Y-%m-%dT%H:%M:%SZ", &tm);
+  std::cerr << when << " tgk-mcp: " << what << std::endl;
+}
+static int fail(const char *why) {
+  note(why);
+  return 1;
+}
 int main(int argc, char **argv) {
   uid_t service = geteuid();
   std::string_view digest;
@@ -21,7 +36,7 @@ int main(int argc, char **argv) {
   signal(SIGPIPE, SIG_IGN);
   auto addr = ipc::address(argv[1]);
   if (!addr)
-    return 1;
+    return fail("invalid socket path");
   int fd = -1;
   auto openChannel = [&] {
     if (fd >= 0)
@@ -35,8 +50,10 @@ int main(int argc, char **argv) {
       return ipc::Connection::rejected;
     return ipc::connectWorker(fd, *addr, service, digest);
   };
-  if (openChannel() != ipc::Connection::ready)
-    return 1;
+  if (auto state = openChannel(); state != ipc::Connection::ready)
+    return fail(state == ipc::Connection::rejected
+                    ? "the worker refused this connection (wrong user, build or socket)"
+                    : "the worker is not running or not reachable");
   bool ready = false;
   ipc::ReplyLine reply;
   std::string s;
@@ -46,7 +63,7 @@ int main(int argc, char **argv) {
     if (n < 0 && errno == EINTR)
       continue;
     if (n < 0)
-      return 1;
+      return fail("reading the client's input failed");
     if (!n)
       break;
     std::string_view input(buffer, n);
@@ -54,7 +71,7 @@ int main(int argc, char **argv) {
       auto newline = input.find(char(10));
       auto piece = input.substr(0, newline);
       if (s.size() + piece.size() > ipc::limit)
-        return 1;
+        return fail("a request was larger than 1 MiB");
       s += piece;
       if (newline == input.npos)
         break;
@@ -63,13 +80,16 @@ int main(int argc, char **argv) {
         continue;
       // Restore protocol state only. Never replay an in-flight tool call.
       if (ready && !ipc::idleChannel(fd)) {
+        note("the worker connection closed (worker restarted?); reconnecting");
         int attempts = 0;
         for (;;) {
           auto state = openChannel();
           if (state == ipc::Connection::ready)
             break;
-          if (state == ipc::Connection::rejected || ++attempts >= 50)
-            return 1;
+          if (state == ipc::Connection::rejected)
+            return fail("reconnect refused by the worker");
+          if (++attempts >= 50)
+            return fail("the worker did not come back within 2.5 s");
           std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
         std::string hello =
@@ -78,14 +98,16 @@ int main(int argc, char **argv) {
             R"({"jsonrpc":"2.0","method":"notifications/initialized"})";
         if (!ipc::sendFrame(fd, hello) || !ipc::frame(fd) ||
             !ipc::sendFrame(fd, ack) || ipc::frame(fd) != "+ready")
-          return 1;
+          return fail("the worker did not accept the restored session");
+        note("reconnected");
       }
       if (!ipc::sendFrame(fd, s))
-        return 1;
+        return fail("sending a request to the worker failed");
       s.clear();
       auto output = reply.read(fd);
       if (output.empty())
-        return 1;
+        return fail("no reply from the worker (timeout after 75 s, or it "
+                    "closed the connection)");
       if (output == "+ready\n")
         ready = true;
       else if (output != "-\n") {
@@ -94,7 +116,7 @@ int main(int argc, char **argv) {
           if (sent < 0 && errno == EINTR)
             continue;
           if (sent <= 0)
-            return 1;
+            return fail("writing to the client failed");
           output.remove_prefix(sent);
         }
       }
