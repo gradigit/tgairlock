@@ -104,8 +104,8 @@ Each command opens a signed session (one touch) and every change is signed again
 | Control Panel | Terminal |
 |---|---|
 | Chat list, pending actions, agent requests | `tgk-owner status` |
-| Approvals: approve or reject one by one | `tgk-owner review` (a group request lists every member it would add) |
-| See a sticker before approving it | `tgk-owner sticker ID ~/sticker.webp`, then open the file: the emoji label is set by the pack's author and can hide any picture |
+| Approvals: approve or reject one by one | `tgk-owner review` (a group request lists every member it would add; an approval applies only to the request as shown) |
+| See a sticker before approving it | `tgk-owner sticker ID ~/sticker` (it prints the image type), then open the file: the emoji label is set by the pack's author and can hide any picture |
 | Add chats | `tgk-owner telegram-chats` to find IDs, then `tgk-owner do roster addas readonly team -1001234567890 0 30` (alias, chat ID, topic, days; `directed` for send after approval, `auto-10` for autonomous) |
 | What agents can do in a chat | `tgk-owner mode team readonly`, `tgk-owner mode team approval`, `tgk-owner mode team autonomous 10` |
 | History window | `tgk-owner do roster days team 90` (0 for all) |
@@ -156,7 +156,7 @@ Read what changed (`git log -p`) before deploying: the worker holds your Telegra
 
 ## Troubleshooting
 
-- **Log:** `journalctl -u tgk -f`. **Running?** `systemctl status tgk`. **`tgk-owner`'s connections and commands:** `journalctl -t tgk-owner` (verbs and outcomes, no content).
+- **Log:** `journalctl -u tgk -f`. **Running?** `systemctl status tgk`. **`tgk-owner`'s connections and commands:** `journalctl -t tgk-owner` (verbs and outcomes, no content; may need `sudo` or the `systemd-journal` group).
 - **Diagnostic events:** `sudo tail /var/log/tgk/events.jsonl` (one JSON object per line; no message text) and TDLib's warnings in `/var/log/tgk/tdlib.log`. See [Diagnostics](operator-guide.md#diagnostics).
 - **"Test login requires a foreground terminal" and the service failed:** it was started before the first login. Do step 4, then `sudo systemctl restart tgk`. It does not retry on its own, since a restart cannot log in.
 - **"Telegram needs an interactive login":** `sudo systemctl stop tgk`, run the step 4 command again (it keeps your chats and saved secrets), Control-C, `sudo systemctl start tgk`.

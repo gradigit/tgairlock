@@ -52,4 +52,10 @@ systemctl daemon-reload
 systemctl start tgk-probe || true
 journalctl -u tgk-probe --no-pager | tail -3
 [ "$(systemctl show -p Result --value tgk-probe)" = success ] || fail "TDLib failed under the hardening"
-echo "PASS: install, unit, stopped before first login, TDLib under hardening"
+# The priority applies to the process under the hardening, not just the unit.
+sed -e 's|^ExecStart=.*|ExecStart=/usr/bin/nice|' -e 's/^Type=.*/Type=oneshot/' -e '/^Restart/d' \
+    -e 's/^StateDirectory=.*/StateDirectory=tgk-nice/' /etc/systemd/system/tgk.service > /etc/systemd/system/tgk-nice.service
+systemctl daemon-reload
+systemctl start tgk-nice || true
+[ "$(journalctl -u tgk-nice --no-pager -o cat | grep -x -- '-5' | head -1)" = "-5" ] || fail "worker priority not applied: $(journalctl -u tgk-nice --no-pager -o cat | tail -2)"
+echo "PASS: install, unit, stopped before first login, TDLib under hardening, priority -5"

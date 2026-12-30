@@ -298,6 +298,7 @@ class Channel {
   string socketPath, key, nonce;
   uid_t service;
   std::chrono::steady_clock::time_point nonceTime;
+  bool announced = false;
   void sendFrame(string v) {
     need(!v.empty() && v.size() <= 65536, "request too large");
     need(ipc::sendFrame(fd, v, 65536), "worker disconnected");
@@ -336,7 +337,7 @@ public:
       note(LOG_ERR, string("connect failed: ") + e.what());
       throw;
     }
-    note(LOG_NOTICE, "connected to the worker");
+    announced = false; // logged once the worker answers (as the app does)
     // "open" used that nonce and the worker sends the next one with its
     // first reply, so the next signed command must fetch it first.
     nonceTime = {};
@@ -366,6 +367,10 @@ public:
     string_view next;
     need(!doc["nonce"].get(next), "invalid reply");
     nonce = string(next);
+    if (!announced) {
+      announced = true;
+      note(LOG_NOTICE, "connected to the worker");
+    }
     nonceTime = std::chrono::steady_clock::now();
     return reply;
   }
@@ -533,6 +538,7 @@ void printItems(element snap) {
 }
 // The worker lists only requests waiting for the owner.
 bool waiting(element r) { return text(r, "state") == "waiting_for_owner"; }
+void printRequest(element r);
 void printRequests(element snap) {
   simdjson::dom::array requests;
   if (snap["requests"].get(requests))
@@ -544,24 +550,27 @@ void printRequests(element snap) {
     if (!any)
       cout << "Agent requests:\n";
     any = true;
-    cout << "  " << text(r, "request_id") << "  " << text(r, "setting") << " "
-         << text(r, "chat") << " = " << text(r, "value");
-    if (auto m = text(r, "mode"); !m.empty())
-      cout << " (" << m
-           << (number(r, "per_hour") ? ", " + to_string(number(r, "per_hour")) + "/h" : "")
-           << ")";
-    if (auto t = text(r, "title"); !t.empty())
-      cout << " [" << t << "]";
-    cout << "\n";
-    // create_group: every user the group would add, as the approval signs
-    // them (the Control Panel's member list).
-    simdjson::dom::array members;
-    if (text(r, "setting") == "create_group" && !r["members"].get(members))
-      for (auto m : members)
-        cout << "    member " << text(m, "id") << "  "
-             << (has(m, "name") ? text(m, "name") : "Unknown user") << "\n";
-    cout << "    reason: " << block(r, "reason", "      ") << "\n";
+    printRequest(r);
   }
+}
+void printRequest(element r) {
+  cout << "  " << text(r, "request_id") << "  " << text(r, "setting") << " "
+       << text(r, "chat") << " = " << text(r, "value");
+  if (auto m = text(r, "mode"); !m.empty())
+    cout << " (" << m
+         << (number(r, "per_hour") ? ", " + to_string(number(r, "per_hour")) + "/h" : "")
+         << ")";
+  if (auto t = text(r, "title"); !t.empty())
+    cout << " [" << t << "]";
+  cout << "\n";
+  // create_group: every user the group would add (the Control Panel's
+  // member list). Approving signs this request's digest, members included.
+  simdjson::dom::array members;
+  if (text(r, "setting") == "create_group" && !r["members"].get(members))
+    for (auto m : members)
+      cout << "    member " << text(m, "id") << "  "
+           << (has(m, "name") ? text(m, "name") : "Unknown user") << "\n";
+  cout << "    reason: " << block(r, "reason", "      ") << "\n";
 }
 void printStatus(const string &reply) {
   simdjson::dom::parser parser;
@@ -669,8 +678,11 @@ string approveCommand(element snap, element item) {
 }
 // Approve one waiting agent request as the Control Panel does: sending
 // modes are the owner's own policy change, made first; the worker applies
-// everything else on approval. The digest binds what was shown.
-string approveRequest(Channel &ch, const string &id) {
+// everything else on approval. The digest binds what was shown: `shown` is
+// the digest of the request as printed, and a request that changed since
+// (for example a new request with the same ID after a worker restart) is
+// refused rather than signed unseen.
+string approveRequest(Channel &ch, const string &id, const string &shown) {
   simdjson::dom::parser parser;
   element snap = parser.parse(ch.request("list"));
   simdjson::dom::array requests;
@@ -680,6 +692,8 @@ string approveRequest(Channel &ch, const string &id) {
       continue;
     string chat = text(r, "chat"), digest = text(r, "digest"),
            mode = text(r, "mode");
+    need(digest == shown,
+         "the request changed since it was shown; review it again");
     if (!flag(r, "applied_by_worker") && text(r, "setting") == "sending") {
       simdjson::dom::array chats;
       need(!snap["reader"].get(chats), "no chat list");
@@ -775,14 +789,15 @@ void reviewRequests(Channel &ch, const string &list) {
   if (snap["requests"].get(requests))
     return;
   printRequests(snap);
-  vector<string> requestIds;
+  vector<pair<string, string>> shown; // request ID, digest as printed
   for (auto r : requests)
     if (waiting(r))
-      requestIds.push_back(text(r, "request_id"));
-  for (auto &id : requestIds) {
+      shown.push_back({text(r, "request_id"), text(r, "digest")});
+  for (auto &[id, digest] : shown) {
     cout << "Request " << id << ": ";
     if (confirm("approve?"))
-      cout << (accepted(approveRequest(ch, id)) ? "approved\n" : "refused\n");
+      cout << (accepted(approveRequest(ch, id, digest)) ? "approved\n"
+                                                         : "refused\n");
     else if (confirm("reject it?"))
       cout << (accepted(ch.request("request reject " + id)) ? "rejected\n"
                                                              : "refused\n");
@@ -796,7 +811,7 @@ int saveSticker(Channel &ch, const string &id, const string &path) {
   need(!parser.parse(ch.request("sticker " + id))["stickerImage"].get(answer),
        "no sticker image in the reply");
   string_view data;
-  if (answer["data"].get(data)) {
+  if (answer["data"].get(data) || data.empty()) {
     cerr << "Sticker image unavailable ("
          << (has(answer, "error") ? text(answer, "error") : "no data")
          << "): check the sticker another way before approving.\n";
@@ -807,6 +822,8 @@ int saveSticker(Channel &ch, const string &id, const string &path) {
   need(fd >= 0, "cannot create the file (it must not exist yet)");
   bool ok = ::write(fd, bytes.data(), bytes.size()) == ssize_t(bytes.size());
   ok = close(fd) == 0 && ok;
+  if (!ok)
+    unlink(path.c_str()); // ours: O_EXCL created it
   need(ok, "cannot write the file");
   cout << "Saved " << bytes.size() << " bytes ("
        << (has(answer, "mime") ? text(answer, "mime") : "image") << ") to "
@@ -889,6 +906,15 @@ int fixture(vector<string> &w) {
                       : present("reader") ? "--attach-reader"
                                           : "--attach-simulation";
     need(w[at] == expected, "different worker kind");
+  }
+  // approve-request ID DIGEST: the terminal's request approval, with the
+  // digest of the request as the owner was shown it.
+  if (w[0].starts_with("approve-request ")) {
+    istringstream in(w[0].substr(16));
+    string id, digest;
+    in >> id >> digest;
+    cout << approveRequest(ch, id, digest) << "\n";
+    return 0;
   }
   auto reply = ch.request(w[0]);
   if (at > 2 && w[1] == "--then") {
@@ -1062,8 +1088,20 @@ int main(int argc, char **argv) try {
               "~/.config/tgk/owner.env.\n";
     return status;
   }
-  if (cmd == "request" && w.size() == 3 && w[1] == "approve")
-    return report(approveRequest(ch, w[2]));
+  if (cmd == "request" && w.size() == 3 && w[1] == "approve") {
+    // Show the request, then approve exactly what was shown.
+    auto list = ch.request("list");
+    simdjson::dom::parser parser;
+    element snap = parser.parse(list);
+    simdjson::dom::array requests;
+    need(!snap["requests"].get(requests), "no requests");
+    for (auto r : requests)
+      if (text(r, "request_id") == w[2] && waiting(r)) {
+        printRequest(r);
+        return report(approveRequest(ch, w[2], text(r, "digest")));
+      }
+    throw Failure("no such waiting request");
+  }
   if ((cmd == "do" || cmd == "json" || cmd == "request") && w.size() >= 2) {
     auto command = cmd == "request" ? joinWords(w, 0) : joinWords(w, 1);
     auto reply = ch.request(command);
